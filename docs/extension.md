@@ -1,14 +1,26 @@
-# Training and sampling answer different questions
+# Why did the ranking change when I changed the sampler?
 
-The authors of [the CreiLOV study](https://www.nature.com/articles/s41467-026-77557-2) wanted a model they could sample repeatedly for diverse proteins with high fluorescence. A high average score and a large number of distinct outputs measure different aspects of that goal.
+The longer PPO run produced three results that look contradictory at first glance.
 
-In my [three repetitions of PPO](ppo-investigation.md), the highest-scoring model returned the same sequence 1,000 times. I wanted to understand how much that result depended on training and how much depended on the way I asked the model for sequences.
+| What I compared | SFT | Extended PPO | Higher value |
+| --- | ---: | ---: | --- |
+| Average training reward on 1,024 new sequences | 0.963303 | 0.968200 | Extended PPO |
+| Mean predicted log fluorescence when each output had five edits | 4.19470 | 4.07475 | SFT |
+| Mean predicted log fluorescence for 1,000 random combinations from equal-sized lists | 4.03436 | 4.07603 | Extended PPO |
 
-## Experiment 2. What did the extended model learn?
+The first comparison asks whether the model improved on its training objective. The second asks what a user would receive after requesting a five-edit sequence. The third asks how the models’ proposals compare when they have the same number of chances to contribute to a sequence.
 
-The archived PPO implementation primarily rewards the highest-scoring sequence in a batch through a shared reward. The research claims concern the quality and diversity of the resulting distribution. A model can achieve a high score by repeatedly generating a single exceptional sequence.
+## Why I changed the training experiment
 
-I changed how the model received credit, increased the number of examples and matched the training task to the five-edit evaluation. I kept the starting language model and the 100 fluorescence predictors fixed.
+The authors of [the CreiLOV study](https://www.nature.com/articles/s41467-026-77557-2) wanted a model that could repeatedly generate different sequences with high fluorescence. In my [three repetitions of the original training](ppo-investigation.md), the highest-scoring model returned the same sequence 1,000 times.
+
+Their archived PPO implementation primarily rewards the highest-scoring sequence in a batch through a shared reward. Their research claims concern the quality and diversity of the resulting distribution.
+
+Consider two sequences with different scores. The same reward applies to both, even though one performed much worse. I wanted to see what would happen if the model received feedback about each sequence separately. I also wanted to observe more than two training updates and to evaluate the same number of edits the model practiced during training.
+
+## Experiment 2. Did the extended model earn a higher reward?
+
+I began with the same supervised fine-tuning (SFT) model and the same 100 fluorescence predictors used in the reproduction. A rollout is one complete sequence produced by the language model. Proximal policy optimization (PPO) uses the feedback from those rollouts to change the model’s weights.
 
 | Question | Archived PPO | My extension |
 | --- | --- | --- |
@@ -17,19 +29,17 @@ I changed how the model received credit, increased the number of examples and ma
 | Which probabilities did PPO compare? | The current model’s and the starting SFT model’s | The current model’s and those recorded when the sequence was generated |
 | What did a training example look like? | A target of 15 changes, with the most confident changes applied together | Five different positions chosen at random, with each letter predicted after the previous change |
 
-The extended run collected 102,400 training sequences. Each group of 1,024 supplied two passes of 32 batches each. That gave 64 weight updates per round and 6,400 overall.
+The extended model generated 102,400 training sequences. I used each group of 1,024 twice, in batches of 32. This gave 64 weight updates per round and 6,400 across all 100 rounds. I ran this configuration once, so the results describe the combined effect of the changes.
 
-[Recorded settings](../extension/configs/recorded.json) · [Round log](../results/extension/training-rounds.csv) · [Training time](performance.md#time-spent-on-the-extension)
+### Reading the training curve
 
-### Why are the rewards near 1 instead of 4?
+Each of the 100 predictors gives a slightly different estimate of log fluorescence. For training I used a value near the low end of those estimates, the fifth percentile. I divided that value by 4.1498, the reference score for the starting protein. This produces a normalized reward close to 1. It would be incorrect to interpret the difference between two such rewards as a percentage change in physical brightness.
 
-The fluorescence comparisons use the median of 100 predictions. Training used a more conservative score, the fifth percentile. I divided this score by 4.1498, the reference score for the starting protein. A normalized reward of 1 means the two log scores are equal. The ratio cannot be read as a percentage of physical brightness.
+![Average reward during training, with the fixed SFT baseline shown in orange](../results/figures/training.png)
 
-![Average normalized reward across 100 rounds of training](../results/figures/training.png)
+The orange line marks the reference I used during training. I calculated the mean SFT reward once, before training, and kept it fixed at 0.963129. A sequence above that line received positive feedback. A sequence below it received negative feedback.
 
-The orange line marks the fixed SFT baseline, 0.963129. I subtracted it from each sequence’s reward during training. A sequence above that line received positive feedback. One below it received negative feedback.
-
-I then drew 1,024 fresh sequences per model. The SFT score below differs slightly from the orange line because I used a new sample.
+I then asked each model for 1,024 fresh sequences. The SFT mean below differs slightly from the orange line because it comes from a separate sample.
 
 | Model | Mean reward on fresh sequences |
 | --- | ---: |
@@ -37,27 +47,29 @@ I then drew 1,024 fresh sequences per model. The SFT score below differs slightl
 | [The authors’ released PPO model](../results/extension/eval-study/released-random-sites.json) | 0.963277 |
 | [My extended PPO model](../results/extension/after.json) | 0.968200 |
 
-The average reward increased by 0.004897. This is a result for one training run and one scoring rule. I next asked whether the same model would perform better when I changed how I drew the sequences.
+Extended PPO earned **0.004897 more reward than SFT** on average. Would a user requesting five edits also receive sequences with higher predicted fluorescence?
 
-## Experiment 3. How did sampling affect the comparison?
+[Experiment configuration](../extension/configs/recorded.json) · [Training history](../results/extension/training-rounds.csv) · [Elapsed time](performance.md#time-spent-on-the-extension)
 
-A sampler converts model probabilities into a sequence. I used three different rules to evaluate the same trained models. Each comparison below uses median predicted log fluorescence.
+## Experiment 3. How did the model behave under different sampling rules?
 
-### 1. The published sampling rule
+The following comparisons keep the trained models fixed. They all use the median predicted log fluorescence for each sequence. Only the way the sequences were selected changes.
 
-The sampler considers every position in the unchanged starting protein. It accepts all replacements assigned more than 90% probability before checking the requested edit count. Those decisions share the same starting sequence. None takes the other proposed changes into account.
+### The original rule could finish before making a random choice
 
-If more changes are needed, the sampler reassesses the resulting sequence once to determine the probabilities of choosing each position. Those probabilities remain fixed. The next replacement letter, however, depends on the sequence as edited so far. A later draw can revisit an earlier edit. This differs from applying several changes together. It also differs from processing independent sequences together on a GPU.
+The sampler first considered each position in the unmodified protein. It applied every replacement above 90% confidence together. At that point it checked whether the sequence already had the requested number of changes.
 
-For the authors’ released model, four changes cleared the threshold. In my 1,000 draws, 996 retained all four and four retained three. The result was 514 distinct five-edit sequences. That count describes [my evaluation of the released model](../results/implementation/released/summary.json).
+When more edits were necessary, the sampler reassessed the edited sequence once to determine how likely it was to choose each position. It kept those position probabilities fixed. Each later prediction of a replacement letter still saw the sequence as edited so far.
 
-For the extended model, 73 changes cleared the threshold. The sampler finished before making a random choice. It returned the same 73-edit sequence 1,000 times, with a score of 2.75224. This output falls outside the five-edit comparison.
+For the authors’ released model, four proposals passed the initial threshold. That left room for another choice. Of the [1,000 saved draws](../results/implementation/released/), 996 retained all four initial proposals. The other four retained three because later choices could revisit a position. I counted 514 distinct final sequences.
 
-![The original rule returned one sequence. A random five-edit subset produced 1,000 distinct outputs from the same model.](../results/figures/diversity.png)
+For my extended model, 73 proposals passed the threshold. All 73 were already present when the sampler checked the requested count of five. It returned one sequence with a score of 2.75224 every time. I excluded that result from the five-edit comparisons.
 
-### 2. Five edits per output
+### Holding the edit count fixed
 
-In this evaluation, when more than five proposals passed the threshold I drew five of them at random. SFT and the authors’ released model had only four initial proposals, so their behavior stayed the same.
+I kept the study’s rule for models that proposed fewer than five initial changes. When the list exceeded five, I randomly selected five from the list. The extended model now returned 1,000 distinct sequences.
+
+![The same extended model returned one distinct sequence under the original rule and 1,000 under the five-edit limit](../results/figures/diversity.png)
 
 | Model | Mean of 1,000 draws | Best draw | Distinct sequences |
 | --- | ---: | ---: | ---: |
@@ -65,15 +77,15 @@ In this evaluation, when more than five proposals passed the threshold I drew fi
 | Released PPO | 4.19565 | 4.21161 | 514 |
 | Extended PPO | 4.07475 | 4.18131 | 1,000 |
 
-Extended PPO scored below both comparison models. The 1,000 distinct outputs also show why a count of unique sequences needs context. Random selection from a fixed list created much of that diversity.
+Under this rule, SFT and the authors’ released model both outscored extended PPO. The extended model’s increase in output diversity came from changing the selection rule. Its weights were identical in both evaluations.
 
-[Study sampler results](../results/extension/eval-study/) · [Five-edit results](../results/extension/eval-exact-five/)
+[Original rule](../results/extension/eval-study/) · [Five-edit limit](../results/extension/eval-exact-five/)
 
-### 3. The same number of proposals per model
+### Holding the number of proposals fixed
 
-The previous comparison fixed the number of edits but left the models with very different numbers of proposals. I compared lists of 73 proposals from each model, one per position. There are 15,020,334 ways to select five entries from each list.
+The preceding comparison gave one model 73 initial proposals and the others four. I next used each model’s highest-ranked proposals at 73 distinct positions. For every model, there were 15,020,334 ways to choose five entries from its list.
 
-For the random sample I used the same 1,000 sets of list indices across models. A draw using entries 1, 6, 14, 20 and 40 used those entry numbers in all three lists. The entries themselves could differ. I also scored every combination in each list.
+I drew the same 1,000 combinations of list indices for each model. For example, if one draw used entries 1, 6, 14, 20 and 40, it used those indices in each list. The entries themselves could be different. I also compared the full set of combinations to see whether the random sample was representative.
 
 | Model | Random 1,000 mean | Best of 1,000 | Mean over all combinations | Best over all combinations |
 | --- | ---: | ---: | ---: | ---: |
@@ -81,16 +93,18 @@ For the random sample I used the same 1,000 sets of list indices across models. 
 | Released PPO | 4.05149 | 4.18092 | 4.04979 | 4.21221 |
 | Extended PPO | 4.07603 | 4.19339 | 4.07511 | 4.21298 |
 
-Extended PPO had the highest mean and the best result among the 1,000 draws. SFT and extended PPO tied when I considered every combination. The full comparison covers only the proposals on these lists.
+The random sample and the full comparison gave the same ordering by average score. Extended PPO led both. Its best random draw also scored highest. When I scored every combination, SFT and extended PPO tied for first.
 
-### Why the identical top ten surprised me
+### How could two different lists have identical top results?
 
-Two proposals match if they specify the same position and the same replacement. The [SFT list](../results/extension/search/sft/pool.csv) and [extended PPO list](../results/extension/search/ppo/pool.csv) shared 32 of 73 proposals. A five-edit sequence can appear on both lists only when all five proposals are shared.
+The [SFT list](../results/extension/search/sft/pool.csv) and [extended PPO list](../results/extension/search/ppo/pool.csv) agreed on 32 of 73 proposals. Agreement requires both the same position and the same replacement.
 
-There are 201,376 ways to choose five entries from the shared 32. Dividing by 15,020,334 gives 1.34% of each list. Every one of the ten highest-scoring sequences fell within that intersection, in the same order.
+A five-edit sequence can belong to both lists only if all five proposals come from those 32 shared entries. There are 201,376 ways to choose five from 32. That represents **1.34%** of the 15,020,334 combinations in either list.
 
-![Only 1.34% of either list overlapped, yet all top ten ranks matched.](../results/figures/overlap.png)
+![Only 1.34% of the combinations overlapped. The same ten sequences occupied the top ten positions in both lists.](../results/figures/overlap.png)
 
-The [single-edit control](../results/extension/search/control.json) scored 4.22164, above the maximum of 4.21298 in these five-edit lists. All these scores come from the same predictors that supplied training feedback. No new laboratory measurements were available to test the rankings.
+All ten highest-scoring sequences fell in that intersection, in the same order. The models differed much more in the average quality of their proposals than in the best results available from them.
 
-[Summary](../results/extension/search/summary.csv) · [Top ten for each model](../results/extension/search/top-ten-per-model.csv) · [Archive verification](reproduction.md#check-all-45061002-scores) · [README](../README.md)
+The [single-edit control](../results/extension/search/control.json) scored 4.22164, higher than the best five-edit result of 4.21298. All these comparisons use the same predictors that supplied training feedback. They leave the actual brightness of the new sequences unresolved.
+
+[Results table](../results/extension/search/summary.csv) · [Top ten lists](../results/extension/search/top-ten-per-model.csv) · [Archive verification](reproduction.md#check-all-45061002-scores) · [Back to the README](../README.md)
