@@ -1,8 +1,8 @@
 .venv/
 __pycache__/
-runs/
-run/
-run-fast*/
+/runs/
+/run/
+/run-fast*/
 *.ckpt
 *.pt
 *.pth
@@ -13,3 +13,10 @@ archive.tar.gz
 .env.*
 deploy/connection.local
 .DS_Store
+
+.ruff_cache/
+/clipping-mask-v1/
+/ppo-seeds-v1/
+/ppo-sft-five-k1024/
+/rollout-base-v1/
+/matched-candidate-search/

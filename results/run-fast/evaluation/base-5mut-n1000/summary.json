@@ -1,0 +1,9 @@
+{
+  "unique": 999,
+  "mean_median": "4.028464",
+  "distances": {
+    "5": 1000
+  },
+  "seed": 7028,
+  "checkpoint": "08e4846e537177426273712802403f7ba8261b6c"
+}

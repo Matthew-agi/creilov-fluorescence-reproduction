@@ -2,7 +2,7 @@
 from pathlib import Path
 import os, sys, tempfile
 from unittest.mock import patch
-from reproduce import WT, HERE, AA, setup, check, save
+from reproduce import NATURAL_CREILOV, panel, WT, HERE, AA, setup, check, save
 def main():
     run,weights=map(lambda x:Path(x).resolve(),sys.argv[1:])
     os.chdir(run); torch=setup()
@@ -22,7 +22,7 @@ def main():
     lookup=vocab(AA); lookup.set_default_index(20); assert lookup(AA+'?')==list(range(21))
     pl.seed_everything(42); torch.set_num_threads(2)
     tok=AutoTokenizer.from_pretrained(weights)
-    frame=pd.read_parquet('archived-panel.parquet')
+    frame=panel(pd.read_parquet('archived-panel.parquet'))
     data=pd.read_pickle('paper_analysis/CreiLOV/ppo/CreiLOV_4cluster_df.pkl.gz')
     rows=pd.read_parquet('splits.parquet').query("split=='train'").row.iloc[:8]
     ds=SeqFcnDataset(data.iloc[rows])
@@ -42,9 +42,10 @@ def main():
         net=AutoModelForMaskedLM.from_pretrained(weights)
         start=net.lm_head.dense.weight.detach().clone()
         first=teach[0]; ids=tok(first[0]).input_ids
-        assert [i for i,v in enumerate(ids) if v==tok.mask_token_id]==[i+1 for i,(a,b) in enumerate(zip(WT,first[1])) if a!=b]
+        assert [i for i,v in enumerate(ids) if v==tok.mask_token_id]==[i+1 for i,(a,b) in enumerate(zip(NATURAL_CREILOV,first[1])) if a!=b]
         with patch('transformers.AutoTokenizer.from_pretrained',return_value=tok):
             sft=SFT_ESM2(ESM2=net,reward_models=[scorer],filepath='sft',logger_version=0,**cfg('sft'))
+        sft.gradient_scope='archived'
         trainer('sft').fit(sft,train_dataloaders=torch.utils.data.DataLoader(teach,batch_size=2))
         assert not torch.equal(start,net.lm_head.dense.weight)
         sft.save_sft_updated_esm2('sft.pt')
@@ -53,6 +54,7 @@ def main():
         net.load_state_dict(state)
         conf=cfg('ppo'); conf.update(filepath='ppo',logger_version=0,num_reward_models=1,epochs=1,sft_model_path='sft.pt')
         ppo=RLXF_PPO_ESM2(sft_model=ref,rl_updated_model=net,reward_models=[scorer],tokenizer=tok,**conf)
+        ppo.gradient_scope='archived'
         trainer('ppo').fit(ppo,ProtDataModuleESM2(WT,1,conf['seed']))
         paths=list(Path('logs/ppo/version_0').glob('*.pt')); assert len(paths)==2
         raw=torch.load(next(p for p in paths if p.name.startswith('non_ema')),weights_only=True)

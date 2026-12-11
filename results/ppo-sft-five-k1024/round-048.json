@@ -1,0 +1,12 @@
+{
+  "round": 48,
+  "rounds": 100,
+  "training_rollouts": 49152,
+  "adam_updates": 3072,
+  "mean_training_reward": 0.9673389196395874,
+  "approx_kl": 0.0031682436120483715,
+  "clip_fraction": 0.04560546934953891,
+  "collection_sec": 18.45368829200015,
+  "optimization_sec": 5.719895023999925,
+  "round_sec": 24.77318961200035
+}

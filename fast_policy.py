@@ -54,8 +54,22 @@ def edit_probabilities(model,ids,pos):
     return torch.cat([edit_probabilities(model,ids[:pivot],pos[:pivot]),
                       edit_probabilities(model,ids[pivot:],pos[pivot:])])
 
+def sample_edit_subsets(parent, proposed, distance, count, seed):
+    """Sample equally likely subsets of the parent-survey substitutions."""
+    sites = [i for i, (original, replacement) in enumerate(zip(parent, proposed, strict=True))
+             if original != replacement]
+    rng = random.Random(seed)
+    sequences = []
+    for _ in range(count):
+        letters = list(parent)
+        for site in rng.sample(sites, distance):
+            letters[site] = proposed[site]
+        sequences.append(''.join(letters))
+    return sequences
+
+
 @torch.inference_mode()
-def evaluate_batch(wt,models,model,tok,folder,n,distance,seed=7028):
+def evaluate_batch(wt,models,model,tok,folder,n,distance,seed=7028,*,archived_overshoot=False):
     import functions as fn
     # Standard vLLM pooling output does not supply the original ESM MLM head's
     # position-specific 33 vocabulary logits. Resident HF MLM on this path.
@@ -63,6 +77,10 @@ def evaluate_batch(wt,models,model,tok,folder,n,distance,seed=7028):
     model.eval(); random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
     p=survey(model,wt,tok).softmax(-1).cpu()
     start=fn.generate_high_confidence_mutant_sequences(wt,p,tok,None,n,.9)
+    proposed_count = sum(a != b for a, b in zip(wt, start, strict=True))
+    if proposed_count > distance and not archived_overshoot:
+        sequences = sample_edit_subsets(wt, start, distance, n, seed)
+        return sequences, Scorers(models, d)(sequences).cpu().numpy()
     if start!=wt: p=survey(model,start,tok).softmax(-1).cpu()
     wtids=tok.convert_tokens_to_ids(list(wt))
     weights=(p.sum(-1)-p[torch.arange(len(wt)),wtids]).tolist()

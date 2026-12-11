@@ -19,6 +19,8 @@ BASE_REV = '08e4846e537177426273712802403f7ba8261b6c'
 ALIGNED_REV = '146b8b5b739719e1a0e9986eaff88a70c3b8cd67'
 MODEL = 'esm2_t33_650M_UR50D'
 WT = 'MAGLRHTFVVADATLPDCPLVYASEGFYAMTGYGPDEVLGHNARFLQGEGTDPKEVQKIRDAIKKGEACSVRLLNYRKDGTPFWNLLTVTPIKTPDGRVSKFVGVQVDVTSKTEGKALA'
+assert WT[42] == 'A'
+NATURAL_CREILOV = WT[:42] + 'C' + WT[43:]
 AA = 'ACDEFGHIKLMNPQRSTVWY'
 def check(condition, message):
     if not condition:
@@ -35,7 +37,7 @@ def panel(frame):
     frame = frame.copy()
     for s in frame.Sequence:
         check(len(s)==len(WT) and set(s)<=set(AA) and sum(x!=y for x,y in zip(WT,s))==5, 'Invalid five-mutant')
-    frame['Masked_Sequence']=[''.join(b if b==a else '<mask>' for a,b in zip(WT,s)) for s in frame.Sequence]
+    frame['Masked_Sequence']=[''.join(b if b==a else '<mask>' for a,b in zip(NATURAL_CREILOV,s)) for s in frame.Sequence]
     return frame
 
 def prepare(args):
@@ -93,6 +95,8 @@ def prepare(args):
         if args.fast:
             from fast_policy import stage_source
             s=stage_source(src.name,s)
+        if src.name.startswith(('SFT_ESM2','PPO_with_')):
+            s='import clipping_control\n'+s.replace('torch.nn.utils.clip_grad_norm_(', 'clipping_control.clip(self, ')
         out.write_text(s+'\n')
         manifest[rel]={'original':sha(src),'staged':sha(out)}
     save('manifest.json',dict(fast=bool(args.fast),revision=REV,archive=ARCHIVE_SHA,sources=manifest,base=BASE_REV,aligned=ALIGNED_REV,
@@ -255,7 +259,7 @@ def policy(args):
     def base(): return AutoModelForMaskedLM.from_pretrained('facebook/'+MODEL,revision=BASE_REV)
     if stage=='sft':
         from SFT_ESM2_curated_data_from_SA import SFT_ESM2,SFTDataModule
-        f=pd.read_parquet(f'{args.panel}-panel.parquet')
+        f=panel(pd.read_parquet(f'{args.panel}-panel.parquet'))  # Also correct previously prepared panels.
         dm=SFTDataModule(f,cfg['batch_size'],seed)
         net=SFT_ESM2(ESM2=base(),reward_models=scorers,filepath=name,logger_version=version,**cfg)
     else:
@@ -268,8 +272,12 @@ def policy(args):
         dm=ProtDataModuleESM2(WT,1,seed)
         net=RLXF_PPO_ESM2(sft_model=ref,rl_updated_model=train,reward_models=scorers,
             tokenizer=AutoTokenizer.from_pretrained('facebook/'+MODEL,revision=BASE_REV),**cfg)
+    net.gradient_scope=args.gradient_scope
+    if args.gradient_scope=='optimizer':
+        from clipping_control import restrict_step
+        restrict_step(net, net.model_being_updated if stage=='sft' else net.rl_updated_model)
     path.mkdir(parents=True)
-    save(path/'inputs.json',dict(config=cfg,panel_sha=sha(f'{args.panel}-panel.parquet') if stage=='sft' else None,
+    save(path/'inputs.json',dict(config=cfg,gradient_scope=args.gradient_scope,mask_reference=NATURAL_CREILOV if stage=='sft' else None,panel_sha=sha(f'{args.panel}-panel.parquet') if stage=='sft' else None,
         sft_sha=sha('sft.pt') if stage=='ppo' else None,backend='resident Transformers for training and in-update evaluation'))
     class OptimizerTrace(pl.Callback):
         def on_train_epoch_start(self,trainer,module):
@@ -290,6 +298,17 @@ def policy(args):
                 saved_path=path/f'{prefix}_aligned_{MODEL}_v12_ep{ep}.pt'
                 state=torch.load(saved_path,map_location='meta',weights_only=True,mmap=True)
                 check({k:v.shape for k,v in state.items()}==expected,f'Invalid policy checkpoint: {saved_path}')
+
+    if args.parent_diagnostic:
+        from fast_policy import survey
+        from functions import generate_high_confidence_mutant_sequences
+        network=(net.model_being_updated if stage=='sft' else net.rl_updated_model).eval()
+        tok=net.tokenizer
+        with torch.inference_mode():
+            probs=survey(network.to('cuda' if gpu else 'cpu'),WT,tok).softmax(-1).cpu()
+        forced=generate_high_confidence_mutant_sequences(WT,probs,tok,MODEL,1,.9)
+        save('parent-diagnostic.json',dict(policy='final non-EMA',p_C43=probs[42,tok.convert_tokens_to_ids('C')].item(),
+            forced_changes=sum(a!=b for a,b in zip(WT,forced,strict=True))))
 
 def evaluate(args):
     import numpy as np
@@ -314,12 +333,16 @@ def evaluate(args):
     with torch.inference_mode():
         if args.fast:
             from fast_policy import evaluate_batch
-            seq,scores=evaluate_batch(WT,ensemble(),model.to("cuda"),tok,folder,args.samples,args.mutations)
+            seq,scores=evaluate_batch(WT,ensemble(),model.to("cuda"),tok,folder,args.samples,args.mutations,
+                                      archived_overshoot=getattr(args,'archived_overshoot',False))
         else:
             seq,scores=fn.generate_and_evaluate_mutants_p_sampling(WT,ensemble(),model,MODEL,tok,str(folder),ep=0,version=0,
             num_designs=args.samples,num_muts=args.mutations,cum_prob_threshold=.25,high_conf_threshold=.9,seed=7028)
     check(len(seq)==args.samples and all(len(s)==len(WT) and set(s)<=set(AA) for s in seq),'Invalid generated sequences')
     check(scores.shape==(100,args.samples) and np.isfinite(scores).all(),'Invalid score matrix')
+    if args.fast and not getattr(args,'archived_overshoot',False):
+        check(all(sum(a!=b for a,b in zip(WT,s,strict=True))==args.mutations for s in seq),
+              'Sample outside requested mutation distance')
     checkpoint_id=sha(ck) if ck else (ALIGNED_REV if public else BASE_REV)
     def write_outputs(seq,scores,folder):
         f=pd.DataFrame(dict(sequence=seq,arm=name,draw=range(len(seq)),median=np.median(scores,axis=0),q05=np.quantile(scores,.05,axis=0)))
@@ -371,9 +394,12 @@ def main():
     p.add_argument('--run',type=Path,required=True)
     p.add_argument('--archive',type=Path)
     p.add_argument('--panel',choices=['archived','regenerated'],default='archived')
+    p.add_argument('--parent-diagnostic', action='store_true')
+    p.add_argument('--gradient-scope', choices=['archived','optimizer'], default='archived')
     p.add_argument('--member-seed',type=int,default=0)
     p.add_argument('--arm',choices=['base','sft','released','ema-0','ema-1','non_ema-0','non_ema-1'],default='base')
     p.add_argument('--samples',type=int,choices=[100,1000],default=1000)
+    p.add_argument('--archived-overshoot',action='store_true',help='Use original high-confidence overshoot behavior during fast evaluation')
     p.add_argument('--mutations',type=int,choices=range(1,21),default=5)
     args=p.parse_args()
     if args.archive: args.archive=args.archive.resolve()

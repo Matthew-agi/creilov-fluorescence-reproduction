@@ -80,7 +80,7 @@ Every value in this table comes directly from [sft-650m-v6.yaml](reference/sft-6
 | `model_identifier` | `esm2_t33_650M_UR50D` | Base ESM-2 model identifier. |
 | `num_layers_unfreeze_each_epoch` | `1` | Scheduled addition to the number of selected parameter entries after each epoch. |
 | `num_unfrozen_layers` | `25` | Initial number of selected parameter entries. |
-| `random_masking` | `0` | Off. Use the differences from the parent as masks. |
+| `random_masking` | `0` | Off. Mask differences from natural CreiLOV before C43A. |
 | `reinit_optimizer` | `0` | Off. Do not reconstruct the optimizer at epoch end. |
 | `seed` | `42` | Training seed. |
 | `training_pos_emb` | `0` | Do not separately add the position embedding to the optimizer. |
@@ -93,7 +93,7 @@ Additional SFT settings from `CreiLOV/sft/SFT_ESM2_curated_data_from_SA.py` and 
 | Setting | Value and origin |
 |---|---|
 | Initialization | Author pretrained 650M base. Our pinned base revision is in the source manifest. No initialization from the released aligned model. |
-| Mask reference | Literal parent in consolidated author code. Our reconstructed teaching frame uses masks at all differing positions. The serialized masked frame was unavailable; Methods describes the natural sequence before C43A. |
+| Mask reference | Natural CreiLOV before C43A, following Methods. We compare every position at data preparation and SFT load time. The original serialized masked frame was unavailable. |
 | Loss | Author mean of weighted cross-entropy over masked positions only. Per-sequence weight = (Fitness − 4.1498) / (4.201938 − 4.1498). |
 | Optimizer | Adam, one group per selected named parameter. |
 | Restart settings | T₀ = 10 optimizer steps, T_mult = 1. Scheduler stepped each batch. |
