@@ -11,7 +11,7 @@ __pycache__/
 archive.tar.gz
 .env
 .env.*
-deploy/connection.local
+**/connection.local
 .DS_Store
 
 .ruff_cache/
@@ -20,3 +20,8 @@ deploy/connection.local
 /ppo-sft-five-k1024/
 /rollout-base-v1/
 /matched-candidate-search/
+
+/active-run-dir
+/status
+/run.log
+/creilov-scores-v1.zip

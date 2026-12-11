@@ -1,134 +1,94 @@
-# Reproducing RLXF on CreiLOV with ESM-2
+# CreiLOV fluorescence prediction with ESM-2 and PPO
 
-**Does reinforcement learning improve predicted fluorescence beyond supervised fine-tuning?** We reproduced the paper’s fluorescence predictor accuracy. Across three training seeds, the authors’ two-update PPO procedure gave no consistent gain over our supervised model. A longer five-edit experiment improved average reward on fresh rollouts and tied the supervised model’s best exhaustive score.
+**Does reinforcement learning improve predicted fluorescence beyond supervised fine-tuning?** I reproduced the paper’s fluorescence prediction accuracy, then ran its two-update training procedure three times. One run matched the reported gain, one barely changed, and one lost about as much as the first gained.
 
-This repository implements the CreiLOV experiment from [Blalock et al., *Functional alignment of protein language models via reinforcement learning*](https://www.nature.com/articles/s41467-026-77557-2). We used the authors’ archived training classes, rebuilt the data and evaluation pipeline, and tested our GPU optimizations against the archived code. The new results measure predicted fluorescence. The experimental measurements come from the authors’ workbook.
+In a [100-round extension](#extending-ppo-to-five-edits), PPO improved the mean predicted score and the best score among 1,000 random draws. When I scored every five-edit combination in each model’s proposal pool, SFT and extended PPO found the same ten leaders.
 
-[Paper reproduction](#1-reproducing-the-paper) · [PPO audit](results/ppo-audit/) · [Five-edit extension](#3-extending-ppo-to-five-edits) · [Verify the results](#verify-the-results)
+[Paper by Blalock et al.](https://www.nature.com/articles/s41467-026-77557-2) · [Authors’ code](https://github.com/RomeroLab/RLXF/tree/ccf68ae56917f5794deadd5d91b1074924d43703) · [Implementation](implementation/) · [Extension](extension/) · [Verify the results](#verify-the-results)
 
-<!-- measured-results:start -->
+## Reproducing the CreiLOV experiment
 
-## 1. Reproducing the paper
+CreiLOV is a fluorescent protein. The study used measurements of its variants to train 100 predictors. Together they act as a judge for sequences proposed by ESM-2, a protein language model with 650 million parameters. I rebuilt the data pipeline, retrained the predictors, and used the authors’ archived training classes and 86 teaching sequences for supervised fine-tuning (SFT). I then ran proximal policy optimization (PPO) from the same SFT checkpoint with three training seeds.
 
-We retrained the 100 fluorescence predictors and checked their median prediction against 2,401 held-out measurements. Pearson correlation was **0.93992** and Spearman correlation was **0.93269**. Both match the published values of 0.940 and 0.933 at three decimals. [Holdout results](results/completed-a6000/held-out.json)
+<!-- reproduction:start -->
 
-We then fine-tuned ESM-2 on the 86 archived teaching sequences and ran the authors’ two-update PPO code from that checkpoint with three training seeds. The paper reports mean predicted log fluorescence on 100 draws. We use the first 100 draws for that comparison and all 1,000 to check diversity and sensitivity to sampling. Higher is better. [Supplementary Table 11](https://pmc-oa-opendata.s3.amazonaws.com/PMC13662182.1/41467_2026_77557_MOESM1_ESM.pdf)
+| Metric | Published | Reproduction |
+| --- | ---: | ---: |
+| Judge · Pearson correlation | 0.940 | 0.93992 |
+| Judge · Spearman correlation | 0.933 | 0.93269 |
+| Pretrained ESM-2 | 4.030 | 4.02837 |
+| SFT | 4.184 | 4.19484 |
+| PPO · mean across three training seeds | 4.199 | 4.19525 |
+| Authors’ released PPO checkpoint | 4.199 | 4.19571 |
 
-| Model | Paper, 100 | Mean, first 100 | Mean, 1,000 | Best of 1,000 | Unique / 1,000 | Actual edits |
-| --- | --- | --- | --- | --- | --- | --- |
-| Pretrained ESM-2 | 4.030 | 4.02837 | 4.02846 | 4.12807 | 999 | 5 |
-| Supervised fine-tuning (SFT) | 4.184 | 4.19484 | 4.19470 | 4.21161 | 567 | 5 |
-| Archived PPO · seed 2549 | 4.199 | 4.19428 | 4.19441 | 4.21161 | 538 | 5 |
-| Archived PPO · seed 2550 | 4.199 | 4.21053 | 4.21053 | 4.21053 | 1 | 5 |
-| Archived PPO · seed 2551 | 4.199 | 4.18096 | 4.17849 | 4.21299 | 998 | 5 |
-| Authors’ released checkpoint | 4.199 | 4.19571 | 4.19565 | 4.21161 | 514 | 5 |
+<!-- reproduction:end -->
 
-**The PPO gain varied by seed.** The paper reported +0.015 over SFT. Our three runs averaged -0.00023 with a between-seed standard deviation of 0.01602. The one run that improved repeated a single sequence 1,000 times. The released checkpoint is an independent evaluation of the authors’ weights. All scores here are predictions from our reconstructed ensemble, with repeated draws included. [Seed analysis and sampling uncertainty](results/ppo-audit/)
+The correlations compare the judge with 2,401 held-out measurements. The sequence scores are means over 100 draws, matching [Supplementary Table 11](https://pmc-oa-opendata.s3.amazonaws.com/PMC13662182.1/41467_2026_77557_MOESM1_ESM.pdf). Each draw contributes the median predicted log fluorescence across the 100 predictors. Repeated sequences count. I evaluated the authors’ released checkpoint separately to check how my judge scored their trained model.
 
-## 2. Why the optimized implementation diverged
+![Predicted versus measured fluorescence and the error distribution on the holdout](results/figures/holdout.png)
 
-Our optimized two-update run returned one eight-edit sequence, scoring **3.99885**. To find where training diverged, we compared the first weight update from the same SFT checkpoint and training seed. Disabling the archived mixed-precision weight cache increased the number of tensors that changed from **11 to 27**. The cosine similarity with the optimized update rose from **0.0441 to 0.9957**.
+## Why the optimized run diverged
 
-A small PyTorch test on the A6000 traced the difference to cached weights created with gradient tracking disabled. The cache-off run saved its first checkpoint before it stopped, so we can explain the first update but cannot assign it a final score. [Controlled comparison and GPU test](results/ppo-audit/#why-the-optimized-run-diverged)
+I traced a discrepancy between two implementations **in my reproduction** to PyTorch’s mixed-precision weight cache (autocast). The authors’ original runtime is unknown, so this finding applies only to my runs.
 
-## 3. Extending PPO to five edits
+My faster implementation returned **the same eight-edit sequence 1,000 times** when asked for five edits. I compared both implementations immediately after the first optimizer step, using the same starting weights and seed. The optimized update was **22.7 times larger**.
 
-The archived code gives every action in a batch the same reward. We tested whether scoring each completed sequence individually could improve performance at exactly five edits. We also changed the training budget and sampling procedure, so the comparison measures the combined effect of those changes.
+In my PyTorch 2.6.0 environment, a preliminary pass with gradient tracking disabled cached copies of the linear weights. The archived training loop reused those copies. Only 11 of the 27 selected tensors changed. Disabling that cache in the archived loop brought all 27 into the update and raised its directional similarity with the optimized update from **0.0441 to 0.9957**.
 
-Starting from the same SFT checkpoint, we collected 1,024 sequences per round for 100 rounds. Each rollout picked five distinct positions at random. At each position ESM-2 saw the edits already made before choosing a replacement. Two passes per round with minibatches of 32 gave 6,400 Adam updates. [Run configuration](results/ppo-sft-five-k1024/config.json)
+![First update size and direction for archived and optimized runs with different cache settings](results/figures/autocast.png)
 
-**Mean reward on 1,024 fresh rollouts rose from 0.963303 to 0.968200** (+0.004897). The released checkpoint scored 0.963277. For each sequence, this reward divides the fifth percentile of the 100 predictions by 4.1498. The study tables use median predicted log fluorescence. [SFT](results/ppo-sft-five-k1024/before.json) · [Released](results/ppo-sft-five-k1024/eval-study/released-random-sites.json) · [PPO](results/ppo-sft-five-k1024/after.json)
+The cache-off run saved one checkpoint before it stopped. This isolates the first-update discrepancy. The effect on its final score remains unknown. [Controlled comparisons and isolated GPU test](docs/ppo-investigation.md#why-the-optimized-run-diverged)
 
-![Mean training reward for all 100 rounds](results/ppo-sft-five-k1024/training-reward.png)
+## Did the paper’s PPO gain repeat?
 
-### How the sampler changes the result
+I evaluated each archived-code checkpoint on 1,000 five-edit draws. The second update widened the differences between training seeds. **The only run that improved on SFT returned one distinct sequence.** Across all three runs, the mean change was **−0.00023**, with a between-seed standard deviation of **0.01602**. The paper reported **+0.015**.
 
-The study sampler applies every proposal above 90% confidence in one pass before checking the edit count. Final PPO crossed that threshold at 73 positions on the original parent. The sampler applied them together and returned one 73-edit sequence. Capping the draw at five selects a random subset of those original proposals. Neither procedure revisits the model after each edit as the training rollouts do.
+![Change from SFT after each update for all three seeds, including final diversity](results/figures/seeds.png)
 
-| Policy / sampler | Mean, first 100 | Mean, 1,000 | Best of 1,000 | Unique / 1,000 | Actual edits |
-| --- | --- | --- | --- | --- | --- |
-| Final PPO · study sampler | 2.75224 | 2.75224 | 2.75224 | 1 | 73 |
-| Final PPO · exact-five subset | 4.07713 | 4.07475 | 4.18131 | 1000 | 5 |
+Drawing two groups of 100 from the same SFT predictions produced differences within about ±0.004 in 95% of 200,000 comparisons. Training varied substantially more. Three runs leave considerable uncertainty about PPO’s average effect. [Statistical analysis and limitations](docs/ppo-investigation.md) · [Saved predictions](results/experiments/seed-variance/)
 
-[Study-sampler scores](results/ppo-sft-five-k1024/eval-study/comparison.csv) · [Exact-five scores and draw-level predictions](results/ppo-sft-five-k1024/eval-exact-five)
+## Extending PPO to five edits
 
-### Comparing five-edit candidates at equal search budgets
+The archived procedure gave every action in a batch the same reward. I tested a longer run in which each completed sequence received its own score. Each rollout selected five different positions at random. At each position the model saw the changes already made. I collected **1,024 rollouts per round for 100 rounds**. The reward assignment, sampling procedure and training budget all changed together.
 
-For each model we took its highest-ranked replacement at each of its top 73 positions and scored every way to choose five. Each pool has 15,020,334 candidates. We also drew 1,000 distinct combinations using the same ranks across pools. Only four proposals exceeded 90% confidence for SFT and the released model, so this comparison covers a broader set of edits than their study sampler.
+On 1,024 fresh rollouts per model, average normalized reward increased from **0.963303 for SFT to 0.968200 for PPO**. The released model scored **0.963277**. This metric uses the fifth percentile across the predictors divided by 4.1498. [Run settings](extension/configs/recorded.json) · [Training history](results/extension/training-rounds.csv)
 
-| Policy | Exhaustive mean | Exhaustive best | Top-ten mean | Random 1,000 mean | Random 1,000 best |
-| --- | --- | --- | --- | --- | --- |
-| Starting SFT | 4.03388 | 4.21299 | 4.21130 | 4.03436 | 4.17867 |
-| Released aligned | 4.04979 | 4.21221 | 4.21102 | 4.05149 | 4.18092 |
-| Final PPO | 4.07511 | 4.21299 | 4.21130 | 4.07603 | 4.19339 |
+![Mean normalized training reward over 100 rounds and the starting SFT baseline](results/figures/training.png)
 
-PPO had the highest pool mean and best score among the 1,000 random draws. SFT and PPO shared the same ten exhaustive winners in the same order. The judge scored the T7S control at 4.22164, above every candidate in these pools. [Search summaries](results/exhaustive-and-random/summary.csv) · [Top ten per model](results/exhaustive-and-random/top-ten-per-model.csv) · [Random draws and full scores](results/exhaustive-and-random/)
+### How the sampling rule changed the result
 
-<!-- measured-results:end -->
+The study sampler applied all 73 high-confidence proposals from its initial survey of the parent at once. It returned one 73-edit sequence scoring **2.75224**. Drawing exactly five proposals from that survey gave 1,000 distinct sequences averaging **4.07475**. Both procedures used proposals from the original parent. Training queried the model again after every edit.
+
+For an equal-budget comparison, I took the top 73 proposals at distinct positions from each model and scored all **15,020,334** five-edit combinations per pool. I also sampled the same 1,000 distinct combination ranks from each pool.
+
+<!-- search:start -->
+
+| Model | Full pool mean | Random 1,000 mean | Best of 1,000 | Exhaustive best |
+| --- | ---: | ---: | ---: | ---: |
+| SFT | 4.03388 | 4.03436 | 4.17867 | 4.21298 |
+| Released PPO | 4.04979 | 4.05149 | 4.18092 | 4.21221 |
+| Extended PPO | 4.07511 | 4.07603 | 4.19339 | 4.21298 |
+
+<!-- search:end -->
+
+PPO improved the pool average and the best of 1,000 random draws. Exhaustive scoring gave SFT and PPO **the same top ten in the same order**. These are computational predictions. [Full sampling comparisons](docs/reproduction.md#evaluation-protocols) · [Ranked results](results/extension/search/)
+
+## GPU performance
+
+I batched the 100 independent reward models on one RTX A6000. I measured ESM-2 forward throughput separately, holding the workload fixed at 1,024 inputs. Batch 512 reduced median time from **33.75 seconds to 3.66 seconds** compared with batch 1, a **9.21×** speedup for the forward pass. Doubling the batch again gave essentially the same throughput. [Timing data and methodology](docs/performance.md)
+
+![Measured ESM-2 forward throughput for eleven batch sizes on the same 1,024 inputs](results/figures/throughput.png)
 
 ## Verify the results
 
-These checks use saved predictions and run on CPU without model downloads. The first recalculates the seed statistics and bootstrap, the second checks the README tables, and the third verifies the three exhaustive score arrays and shortlists.
+From a fresh checkout with [uv](https://docs.astral.sh/uv/), run the CPU checks against the saved predictions. No GPU or model download is required.
 
 ```sh
-uv sync --locked --python 3.11
-.venv/bin/python analysis/ppo_audit.py --check
-.venv/bin/python analysis/render_results.py --check
-.venv/bin/python analysis/verify_search.py
+uv run --locked --python 3.11 python -m evaluation
 ```
 
-To refresh the summaries, run the first two commands after setup without `--check`. The [PPO audit](results/ppo-audit/) documents which measurements require the remote checkpoints or GPU.
+[Reproduction guide](docs/reproduction.md) · [Hyperparameter sources](docs/hyperparameters.md) · [Tests](tests/) · [GPU launch and monitoring](infrastructure/)
 
-## Run the optimized pipeline and extension
+## Limitations
 
-The following commands use the optimized implementation. The archived seed experiments in the reproduction table used the original PPO training loop. The analysis above explains why those paths give different results.
-
-Run these commands from the repository root on the training host. Keep the Hugging Face cache, downloaded archive, policy weights and optimizer checkpoints on that host. Use a fresh output directory for each training lineage.
-
-```sh
-uv sync --locked --python 3.11
-export CUDA_VISIBLE_DEVICES=0 HF_HOME="$PWD/runs/hf" MPLBACKEND=Agg
-study() { .venv/bin/python reproduce.py "$@" --run "$PWD/run-fast" --fast; }
-study prepare
-study reward
-study holdout
-study sft --panel archived --gradient-scope optimizer
-study ppo --gradient-scope optimizer
-for arm in base sft ema-0 ema-1 released; do
-  study evaluate --arm "$arm" --samples 1000 --mutations 5 --archived-overshoot || break
-done
-study report
-```
-
-The current SFT path masks differences from natural CreiLOV before C43A. The initial reproduction used the fluorescent parent for masking. The [initial source revision](https://github.com/Matthew-agi/creilov-fluorescence-reproduction/tree/c7851f2) preserves that earlier setup. To regenerate the teaching panel, use a separate prepared directory, link its reward-model directory to the completed ensemble, run `anneal`, then run `sft --panel regenerated`. The results reported here used the 86 archived teachers.
-
-The extension reads the SFT checkpoint from the directory name used in the recorded run. On a fresh checkout, link the SFT just trained above at that location.
-
-```sh
-mkdir -p clipping-mask-v1/sft-optimizer
-ln -s "$PWD/run-fast/sft.pt" clipping-mask-v1/sft-optimizer/sft.pt
-.venv/bin/python ppo_five_edits.py "$PWD" "$PWD/ppo-sft-five-k1024"
-.venv/bin/python rescore_five_subsets.py "$PWD" "$PWD/ppo-sft-five-k1024/eval-study" --archived-overshoot
-.venv/bin/python rescore_five_subsets.py "$PWD" "$PWD/ppo-sft-five-k1024/eval-exact-five"
-.venv/bin/python compare_candidate_search.py "$PWD" "$PWD/matched-candidate-search"
-```
-
-The [training settings](TRAINING-SETTINGS.md) document the sources of the study hyperparameters. The [throughput notes](THROUGHPUT.md) describe ensemble batching. The GPU training path shares live policy weights with gradient replay. Standalone policy comparisons use the ESM masked-token head, and the judge uses a custom ensemble of 100 MLPs. The recorded runs used PyTorch for these operations.
-
-The [archived PPO settings](reference/ppo-650m-v12.yaml) and [experiment audit](results/ppo-audit/) document the two-update baseline. The [extension configuration](results/ppo-sft-five-k1024/config.json) records the separate training budget and reward.
-
-## Local verification
-
-```sh
-uv sync --locked --python 3.11
-uv run --locked python reproduce.py prepare --run runs/local
-CREILOV_RUN="$PWD/runs/local" MPLBACKEND=Agg uv run --locked python -m unittest discover -v
-```
-
-The additional `smoke.py` test accepts the prepared run and a local Hugging Face 8M ESM-2 model directory. The tested revision of `facebook/esm2_t6_8M_UR50D` is `c731040fcd8d73dceaa04b0a8e6329b345b0f5df`. Download its config, tokenizer files and model.safetensors into that directory for a requested local run. Then run `MPLBACKEND=Agg uv run --locked python smoke.py runs/local /path/to/8m`. The test runs on two CPU threads, in a temporary directory, and discards learned weights. It verifies mask positions including the ESM special-token offset, archived training-to-inference MLP checkpoint parity, a changed SFT weight, changed PPO weights, raw and EMA checkpoint output, and two scored evaluation draws. The separate test suite exercises two annealing steps, report pairing, assay controls, release references and splits.
-
-## Limits of the reproduction
-
-- The archive supplied the teaching panel and released aligned model. It lacked the authors’ trained ensemble, intermediate SFT checkpoint, serialized masked training frame and complete historical environment. We reconstructed those inputs where possible. The optimized implementation batches probability computations. Numerical identity with the authors’ training updates has not been established.
-- The high-throughput path changes random-number consumption and numerical ordering. The scores in each comparison use a shared judge. Training-seed variation, variation across evaluation draws and laboratory uncertainty are different quantities.
-- The measured fluorescence counts come from the published assays. The new candidates and top-ten rankings have predicted scores only. The authors did not assay an SFT-only arm. The workbook replay uses reported per-variant fluorescence and optical density and checks the reported quantum-yield means. See the [release audit](verification/release-check.json) for coverage.
+The authors’ trained judge, intermediate SFT weights and serialized training masks were unavailable. I reconstructed those stages and reused the archived teaching panel. The published laboratory comparison omitted an SFT-only arm. I checked the published measurements against the authors’ workbook. The extension has one training seed and no new laboratory measurements.

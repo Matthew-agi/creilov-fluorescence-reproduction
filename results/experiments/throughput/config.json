@@ -1,0 +1,27 @@
+{
+  "checkpoint": "corrected SFT ESM-2 650M",
+  "architecture": "esm2_t33_650M_UR50D",
+  "device": "NVIDIA RTX A6000",
+  "torch": "2.6.0+cu124",
+  "attention_implementation": "eager",
+  "precision": "CUDA autocast FP16; resident FP32 weights",
+  "items": 1024,
+  "tokens_per_item": 121,
+  "concurrency": "one synchronous caller with explicit batches",
+  "input": "same ordered parent-position masks for every size, already on GPU",
+  "backend": "same Transformers full masked-LM head as study PPO; mask-position vocabulary logits required; no causal decoding, scoring or replay",
+  "repetitions": 3,
+  "sizes": [
+    1,
+    2,
+    4,
+    8,
+    16,
+    32,
+    64,
+    128,
+    256,
+    512,
+    1024
+  ]
+}
