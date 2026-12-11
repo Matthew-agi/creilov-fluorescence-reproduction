@@ -7,7 +7,7 @@ There are three ways to examine the work. Each gives you a different kind of evi
 | Question | Where to start | What you need |
 | --- | --- | --- |
 | Do the reported numbers follow from the saved predictions? | [Check the README](#check-the-numbers-in-the-readme) | The repository and a CPU |
-| Do the full score arrays agree with the summaries and rankings? | [Check the score archive](#check-all-45061002-scores) | Access to the private GitHub release |
+| Do the full score arrays agree with the summaries and rankings? | [Check the score archive](#check-all-45061002-scores) | The public score archive |
 | What did the authors release and what did I train myself? | [Trace the data and models](#where-the-data-came-from) | The source files and training records linked below |
 
 ## Check the numbers in the README
@@ -32,10 +32,9 @@ These checks tell you whether the results agree with the files in the repository
 
 ### Check all 45,061,002 scores
 
-The [private release](https://github.com/Matthew-agi/creilov-fluorescence-reproduction/releases/tag/creilov-scores-v1) contains three arrays with 15,020,334 scores each. The same sequence can appear in multiple arrays. Downloading the archive requires the GitHub CLI and an account with access to the repository.
+The [public release](https://github.com/Matthew-agi/creilov-fluorescence-reproduction/releases/tag/creilov-scores-v1) contains three arrays with 15,020,334 scores each. The same sequence can appear in multiple arrays. [Download the ZIP](https://github.com/Matthew-agi/creilov-fluorescence-reproduction/releases/download/creilov-scores-v1/creilov-scores-v1.zip) into the repository root and run the verification command below.
 
 ```sh
-gh release download creilov-scores-v1 --pattern creilov-scores-v1.zip
 uv run --locked python -m evaluation.verify_search creilov-scores-v1.zip
 ```
 

@@ -17,7 +17,7 @@ def main():
     parser.add_argument(
         "archive",
         type=Path,
-        help="creilov-scores-v1.zip from the private GitHub release",
+        help="creilov-scores-v1.zip from the public GitHub release",
     )
     path = parser.parse_args().archive
     digest = (ROOT / "SHA256SUMS").read_text().split()[0]
