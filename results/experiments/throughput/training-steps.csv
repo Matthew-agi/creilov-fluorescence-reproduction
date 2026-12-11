@@ -1,0 +1,5 @@
+stage,step,archived_seconds,optimized_seconds,reported_speedup
+SFT,1,9.77,0.84,11.7
+SFT,2,9.22,0.20,45.4
+PPO,1,79.44,13.93,5.7
+PPO,2,62.22,11.97,5.2

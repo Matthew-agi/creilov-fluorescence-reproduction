@@ -1,67 +1,50 @@
-# How long did the CreiLOV experiment take?
+# Training performance on one RTX A6000
 
-I used one NVIDIA RTX A6000 with 48 GiB of memory. There were three things I wanted to time. How quickly could I train 100 fluorescence predictors? How many inputs could the ESM-2 language model process per second? How long did my extended reinforcement learning run take?
+There are two different measurements in the README. For the 100 fluorescence predictors I counted how many updates the GPU completed per second. For ESM-2 I compared the time spent on individual training steps. The results describe different parts of the experiment and cannot be combined into a single speedup.
 
-The first two measurements compare different ways of doing the same kind of work. The last is the time for one completed training run. I used PyTorch 2.6.0 and CUDA 12.4.
+## Training the fluorescence predictors
 
-## Training 100 fluorescence predictors
+Each predictor learned from the same [6,925 training rows and 7,202 validation rows](reproduction.md#where-the-data-came-from). Each row contains a protein sequence and a measured fluorescence value. The original program trained one predictor at a time. The optimized program kept the encoded sequences and measurements on the GPU and trained all 100 together.
 
-Each row in the [study data](reproduction.md#where-the-data-came-from) contains a protein sequence and its measured log fluorescence. A predictor takes the sequence as input and tries to predict that measurement. All 100 predictors use the same 6,925 training rows and 7,202 validation rows. They start from different weights and see the training rows in different orders.
+The encoded inputs occupied about 135 MiB. Separate shuffles gave the models different batches. Each model retained its own weights, optimizer history, validation results and stopping decision. The [batched implementation](../implementation/reward_model/batched.py) grouped the matrix calculations and used CUDA graphs to replay repeated operations. The two runs used PyTorch 2.6.0 and CUDA 12.4. The optimized trainer stored 32-bit values and allowed TF32 for matrix multiplication.
 
-The original program trained one predictor, saved it and started another. Two predictors took almost 21 minutes. I stopped during the third.
+### What counts as an update?
 
-### How much data did I need to keep on the GPU?
-
-The code represents each of 119 letters with 21 numbers. That gives 2,499 numbers per sequence. I added a final zero so each row would occupy a multiple of 16 bytes. With four bytes per number, the training and validation inputs together took about **135 MiB**. The measured values took another 55 KiB.
-
-I copied those arrays to the GPU once. Each predictor could then select a different batch of 128 rows from the same arrays. The GPU calculated the predictions and weight changes for all 100 models together. Each kept its own weights, optimizer history, validation scores and best saved model.
-
-### How did I count the updates?
-
-One pass through 6,925 training rows takes 55 batches, including a shorter last batch. Each predictor finished 2,000 passes through the data. That’s 110,000 updates per predictor. A single batched step that updates 100 predictors counts as 100 predictor updates.
+A batch of 128 rows updates one predictor once. With 6,925 rows, a complete pass through the data takes 55 batches. All completed models trained for 2,000 passes, or 110,000 updates each. When a batched operation updates 100 models, I count 100 predictor updates.
 
 | Run | Completed predictors | Elapsed time | Predictor updates | Updates per second |
 | --- | ---: | ---: | ---: | ---: |
 | Serial | 2 | 1,254.47 s | 220,000 | 175.37 |
 | Batched | 100 | 1,465.54 s | 11,000,000 | 7,505.76 |
 
-The ratio of those rates is **42.8×**. I measured the time from the start of predictor training to the last logged measurements for the completed predictors. This includes setup and validation. I excluded the unfinished third predictor from the serial timing. I never timed a complete serial run of 100 models.
+The ratio of the two rates is **42.8×**. The serial run stopped during the third predictor. Its timing covers only the first two completed predictors. The batched run includes all 100. I didn’t extrapolate a completion time for the serial run.
 
-The [timing record](../results/experiments/throughput/judge-training.csv) includes UTC timestamps and file hashes. The start times have one-second precision. The two serial hashes identify the original metrics files, which remain on the host. The batched hash identifies the uncompressed [epoch log](../results/implementation/judge/reward-epochs.jsonl.gz). The verification command checks that log and calculates both rates from the recorded times.
+### Where did the times come from?
 
-### What else changed?
+The [timing record](../results/experiments/throughput/judge-training.csv) gives the UTC start of each training stage and the final metrics write for the completed predictors. The interval includes setup and validation. The starts have one-second precision.
 
-I used one GPU process. Once the data was on the GPU there were no batches for CPU workers to deliver. I used [batched matrix multiplication](../implementation/reward_model/batched.py) to evaluate the 100 networks together, fused Adam to group the optimizer’s arithmetic and CUDA graphs to replay the same operations each step. The timing measures the combined effect of those changes.
+The [verification command](reproduction.md#check-the-numbers-in-the-readme) checks the hash of the uncompressed [batched training log](../results/implementation/judge/reward-epochs.jsonl.gz), the number of active models and the update count. The two original serial log files are absent from the repository. Their hashes and timing boundaries are preserved in the timing record.
 
-I stored the values as 32-bit floats and allowed TF32 for matrix multiplication. TF32 uses less precision for part of the calculation. The two implementations also draw different random numbers. I expected the trained weights to differ, so I checked the resulting predictors against [2,401 measured examples](../results/implementation/judge/held-out.json).
+## Training ESM-2
 
-The training log shows that all 100 predictors ran through the final epoch. The code can drop models that finish early when half or fewer remain. That feature contributed no speedup here.
+Supervised fine-tuning (SFT) trains the language model on 86 examples. The optimized path avoids starting 32 data-loading processes for that small dataset and skips loading the judge when the training loss only uses the teaching examples.
 
-## How many questions could ESM-2 answer at once?
+During proximal policy optimization (PPO), the optimized implementation records what the model saw at each decision. It groups the calculations for those saved inputs when computing gradients. The times below cover training steps, including work beyond a single prediction.
 
-I gave the fine-tuned ESM-2 model 1,024 copies of a fill-in-the-blank task. Each input had 119 protein letters and two special tokens. The model predicted the missing letter. I kept the inputs in the same order and changed the number of questions in each call.
+| Stage | Step | Archived | Optimized | Reported speedup |
+| --- | ---: | ---: | ---: | ---: |
+| SFT | 1 | 9.77 s | 0.84 s | 11.7× |
+| SFT | 2 | 9.22 s | 0.20 s | 45.4× |
+| PPO | 1 | 79.44 s | 13.93 s | 5.7× |
+| PPO | 2 | 62.22 s | 11.97 s | 5.2× |
 
-The model and inputs were already on the GPU. I used one caller, waited for each batch to finish and measured three passes after warm-up. The table reports the median time. PyTorch automatically used 16-bit arithmetic for eligible operations.
+I kept the first and second steps separate because their timings differ substantially. The [benchmark summary](../results/experiments/throughput/training-steps.csv) preserves the reported times and speedups. The original high-precision timings are unavailable here. Dividing rounded seconds can give a slightly different ratio.
 
-| Batch size | Model calls | Seconds for 1,024 inputs | Inputs/s | Peak allocated GiB |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 1,024 | 33.753 | 30.34 | 3.73 |
-| 8 | 128 | 4.671 | 219.23 | 3.77 |
-| 32 | 32 | 3.872 | 264.44 | 3.94 |
-| 512 | 2 | 3.663 | 279.54 | 7.27 |
-| 1,024 | 1 | 3.665 | 279.38 | 10.81 |
+The verifier checks that the reported ratios are compatible with the rounding of the displayed times. This is a consistency check. It cannot establish whether the two programs made identical weight updates. The [three-run analysis](ppo-investigation.md) uses the archived PPO procedure throughout.
 
-![The number of inputs processed per second rises quickly and levels off near 280](../results/figures/throughput.png)
+## Time spent on the extension
 
-A batch of 32 reached 94.6% of the fastest throughput I measured. Batches of 512 and 1,024 took almost exactly the same time. Their individual measurements overlapped, while the larger batch used another 3.54 GiB of memory.
-
-Going from one input per call to 512 gave a **9.21×** speedup. This test covered a forward pass, the calculation that produces predictions. Generating a whole sequence, scoring it and updating ESM-2 all involve additional work.
-
-[Benchmark code](../experiments/throughput/forward.py) · [Configuration](../results/experiments/throughput/config.json) · [Individual timings](../results/experiments/throughput/timings.jsonl) · [All 11 batch sizes](../results/experiments/throughput/curve.csv)
-
-## Where did the 41 minutes go?
-
-In the [extended PPO experiment](extension.md), I collected 1,024 complete sequences per round for 100 rounds. I summed the times recorded in the [training log](../results/extension/training-rounds.csv).
+The extended experiment ran for **41.25 minutes** across 100 training rounds. I summed the times recorded in the [round log](../results/extension/training-rounds.csv).
 
 | Work across 100 rounds | Minutes |
 | --- | ---: |
@@ -70,8 +53,6 @@ In the [extended PPO experiment](extension.md), I collected 1,024 complete seque
 | Save progress and finish each round | 0.99 |
 | Total time in the training rounds | **41.25** |
 
-The last category is the time left after subtracting generation, scoring and optimization. I rounded the rows independently. The total excludes initial setup, training the 100 predictors, supervised fine-tuning and the separate evaluation runs.
+The last category is the difference between the total round time and the two explicitly timed activities. Rounding each row independently accounts for the small difference in their sum. These times exclude preparation, predictor training, SFT and the final comparisons.
 
-About three quarters of the time went into collecting and scoring sequences. I didn’t run the same 100 rounds with the original implementation, so I have no end-to-end speedup for PPO.
-
-[Back to the README](../README.md) · [Training settings and sources](hyperparameters.md)
+[Back to the README](../README.md) · [Extension results](extension.md)

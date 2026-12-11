@@ -216,14 +216,28 @@ def throughput():
                 f"{rates.batched:,.0f}",
                 f"**{rates.batched / rates.serial:.1f}×**",
             ],
-            [
-                "ESM-2 inputs per second",
-                f"{curve.loc[1, 'items_per_second']:.2f}",
-                f"{curve.loc[512, 'items_per_second']:.2f}",
-                f"**{curve.loc[512, 'items_per_second'] / curve.loc[1, 'items_per_second']:.2f}×**",
-            ],
         ],
     )
+
+
+def training_steps():
+    data = pd.read_csv(EXPERIMENTS / "throughput/training-steps.csv")
+    rows = []
+    for stage, step, original, optimized, speedup in data.itertuples(index=False):
+        # Times and ratios were reported with different rounding precision.
+        assert original > optimized > 0.005
+        assert (original - 0.005) / (optimized + 0.005) <= speedup + 0.05
+        assert (original + 0.005) / (optimized - 0.005) >= speedup - 0.05
+        rows.append(
+            [
+                stage,
+                str(step),
+                f"{original:.2f} s",
+                f"{optimized:.2f} s",
+                f"**{speedup:.1f}×**",
+            ]
+        )
+    return table(["Stage", "Step", "Archived", "Optimized", "Reported speedup"], rows)
 
 
 def check_extension():
@@ -275,6 +289,7 @@ def main():
         ("correlations", correlations()),
         ("reproduction", reproduction(audit)),
         ("throughput", throughput()),
+        ("steps", training_steps()),
         ("gains", ppo_gains(audit)),
         ("search", search()),
     ]:

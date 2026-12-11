@@ -1,15 +1,17 @@
 """Draw the README figures using the recorded measurements only."""
 
 import json
+from math import comb
 from pathlib import Path
 
 import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.ticker import FormatStrFormatter
 import numpy as np
 import pandas as pd
+from matplotlib.patches import FancyBboxPatch
+from matplotlib.ticker import FormatStrFormatter
 
 RESULTS = Path(__file__).resolve().parents[1] / "results"
 FIGURES = RESULTS / "figures"
@@ -75,48 +77,209 @@ def judge():
     save(fig, "holdout")
 
 
-def autocast():
-    rows = pd.read_csv(RESULTS / "experiments/autocast/first-update.csv").iloc[
-        [0, 1, 3, 2]
-    ]
-    fig, axes = figure(
-        "The first update changed with the autocast cache",
-        "Reproduction on RTX A6000    /    Same SFT checkpoint and seed 2549    /    Raw weights before averaging",
-        3.5,
-        2,
-        left=0.296,
-        right=0.91,
+def canvas(title, subtitle, height):
+    fig = plt.figure(figsize=(10, height))
+    ax = fig.add_axes([0, 0, 1, 1], xlim=(0, 10), ylim=(height, 0))
+    ax.axis("off")
+    ax.text(0.35, 0.36, title, size=15, weight="bold")
+    ax.text(0.35, 0.68, subtitle, size=10, color=MUTED)
+    return fig, ax
+
+
+def card(ax, x, y, width, label, body, color, fill):
+    ax.add_patch(
+        FancyBboxPatch(
+            (x, y),
+            width,
+            1.02,
+            boxstyle="round,pad=0.02,rounding_size=0.09",
+            facecolor=fill,
+            edgecolor="none",
+        )
     )
-    positions = np.arange(len(rows))
-    names = [
-        "Archived · cache on",
-        "Archived · cache off",
-        "Optimized · replay cache on",
-        "Optimized · replay cache off",
+    ax.text(x + 0.15, y + 0.28, label, color=color, weight="bold", size=10.5)
+    ax.text(x + 0.15, y + 0.60, body, size=9.5, linespacing=1.35)
+
+
+def arrow(ax, start, end):
+    ax.annotate(
+        "",
+        xy=end,
+        xytext=start,
+        arrowprops={
+            "arrowstyle": "-|>",
+            "lw": 1.5,
+            "color": MUTED,
+            "shrinkA": 2,
+            "shrinkB": 2,
+        },
+    )
+
+
+def methodology():
+    fig, ax = canvas(
+        "How the CreiLOV study used experimental measurements",
+        "The judge estimates fluorescence. ESM-2 proposes sequences.",
+        4.03,
+    )
+    green, blue = "#e5f4f0", "#eaf0f9"
+    items = [
+        ("Measured examples", "6,925 sequence and\nfluorescence pairs"),
+        ("Fluorescence judge", "100 models learn to\npredict brightness."),
+        ("Independent test", "Compare predictions with\n2,401 lab measurements."),
+        ("Teaching examples", "The authors’ search yielded\n86 distinct sequences."),
+        ("Supervised training", "ESM-2 learns to predict\nthe hidden letters."),
+        ("Reinforcement learning", "The judge scores ESM-2’s\nown proposals."),
     ]
-    for axis, column, xlabel, limit in zip(
-        axes,
-        ["delta_l2", "cosine_to_optimized_replay_off"],
-        ["Weight change (L2 norm)", "Cosine to optimized default"],
-        [12, 1],
-        strict=True,
+    xs = [0.36, 3.62, 6.88]
+    for i, (label, body) in enumerate(items):
+        row, col = divmod(i, 3)
+        y = (1.02, 2.62)[row]
+        card(ax, xs[col], y, 2.76, label, body, (TEAL, BLUE)[row], (green, blue)[row])
+        if col:
+            arrow(ax, (xs[col - 1] + 2.79, y + 0.51), (xs[col] - 0.03, y + 0.51))
+    for x, label in [
+        (1.74, "Scored the authors’ search"),
+        (8.26, "Scored training proposals"),
+    ]:
+        ax.plot([5, 5, x], [2.08, 2.30, 2.30], lw=1.3, color=MUTED)
+        arrow(ax, (x, 2.30), (x, 2.61))
+        ax.text(
+            (5 + x) / 2,
+            2.30,
+            label,
+            ha="center",
+            va="center",
+            color=MUTED,
+            size=8.6,
+            bbox={"facecolor": "white", "edgecolor": "none", "pad": 2},
+        )
+    save(fig, "methodology")
+
+
+def diversity():
+    fig, ax = canvas(
+        "How many distinct sequences did 1,000 draws produce?",
+        "Both evaluations used the same extended PPO model. Only the rule for selecting its proposals changed.",
+        3.96,
+    )
+    data = RESULTS / "extension"
+    paths = ["eval-study/samples.parquet", "eval-exact-five/ppo-samples.parquet"]
+    for i, (name, path, color) in enumerate(
+        zip(["Study sampler", "Five-edit limit"], paths, [ORANGE, TEAL])
     ):
-        axis.grid(False)
-        axis.grid(axis="x", color=GRID, lw=0.75)
-        axis.barh(positions, rows[column], height=0.46, color=[ORANGE, TEAL, BLUE, INK])
-        axis.set(xlim=(0, limit), xlabel=xlabel)
-        axis.set_yticks(positions, names if axis is axes[0] else [""] * len(names))
-        axis.invert_yaxis()
-        for index, value in enumerate(rows[column]):
-            axis.text(
-                value + limit * 0.028,
-                index,
-                f"{value:.4f}",
-                va="center",
-                fontsize=9,
-                weight="bold",
-            )
-    save(fig, "autocast")
+        rows = pd.read_parquet(data / path)
+        assert len(rows) == 1000 and rows.distance.nunique() == 1
+        distinct = rows.sequence.nunique()
+        y = 1.55 + 1.08 * i
+        ax.text(0.36, y - 0.05, name, weight="bold", color=color, size=11)
+        ax.text(
+            0.36,
+            y + 0.23,
+            f"{rows.distance.iloc[0]} edits per sequence",
+            color=MUTED,
+            size=9.7,
+        )
+        ax.plot([2.8, 8.12], [y, y], lw=13, color="#e6edf2", solid_capstyle="butt")
+        end = 2.8 + 5.32 * distinct / len(rows)
+        ax.plot([2.8, end], [y, y], lw=13, color=color, solid_capstyle="butt")
+        ax.plot(end, y, "|", ms=15, mew=2, color=color)
+        ax.text(
+            9.62,
+            y + 0.08,
+            f"{distinct:,}",
+            size=17,
+            weight="bold",
+            ha="right",
+            color=color,
+        )
+    ax.text(9.62, 1.03, "Distinct outputs", color=MUTED, ha="right", size=9)
+    ax.text(
+        0.36,
+        3.50,
+        "The second sampler introduced randomness by drawing five proposals from a fixed list of 73.",
+        size=10,
+    )
+    ax.text(
+        0.36,
+        3.77,
+        "The difference in output counts alone cannot tell us how diverse the model’s predictions were.",
+        size=9.5,
+        color=MUTED,
+    )
+    save(fig, "diversity")
+
+
+def overlap():
+    root = RESULTS / "extension/search"
+
+    def pool(arm):
+        frame = pd.read_csv(root / arm / "pool.csv")
+        assert frame.site_zero.nunique() == len(frame) == 73
+        return set(zip(frame.site_zero, frame.alt))
+
+    common = len(pool("sft") & pool("ppo"))
+    both = comb(common, 5)
+    total = comb(73, 5)
+    leaders = [
+        pd.read_csv(root / arm / "exhaustive-top10.csv") for arm in ("sft", "ppo")
+    ]
+    assert leaders[0].sequence.tolist() == leaders[1].sequence.tolist()
+    fig, ax = canvas(
+        "Different proposal lists, identical top ten",
+        f"SFT and extended PPO shared {common} of 73 proposals. Each list contained {total:,} five-edit combinations.",
+        4.05,
+    )
+    ax.text(0.36, 1.17, "Share of each list found in both", weight="bold", size=11)
+    ax.text(
+        9.62,
+        1.17,
+        f"{both:,} of {total:,}   /   {both / total:.2%}",
+        ha="right",
+        color=TEAL,
+        weight="bold",
+        size=11,
+    )
+    ax.barh(1.57, 9.26, left=0.36, height=0.33, color="#e2eaf2")
+    ax.barh(1.57, 9.26 * both / total, left=0.36, height=0.33, color=TEAL)
+    ax.text(
+        0.36, 2.25, "Did the same sequence appear at each rank?", weight="bold", size=11
+    )
+    ax.text(
+        9.62,
+        2.25,
+        "10 of 10   /   100%",
+        ha="right",
+        color=TEAL,
+        weight="bold",
+        size=11,
+    )
+    for i, x in enumerate(np.linspace(0.75, 9.23, 10)):
+        ax.scatter(x, 2.81, s=750, color=TEAL, edgecolors="none")
+        ax.text(
+            x,
+            2.81,
+            str(i + 1),
+            va="center",
+            ha="center",
+            size=11,
+            color="white",
+            weight="bold",
+        )
+    ax.text(
+        0.36,
+        3.51,
+        "Each circle marks a rank where both lists contained the same sequence.",
+        size=10,
+    )
+    ax.text(
+        0.36,
+        3.78,
+        "The same 100 predictors scored both lists. These rankings describe predicted fluorescence.",
+        size=9.5,
+        color=MUTED,
+    )
+    save(fig, "overlap")
 
 
 def seeds():
@@ -230,43 +393,6 @@ def extension():
     save(fig, "training")
 
 
-def throughput():
-    table = pd.read_csv(RESULTS / "experiments/throughput/curve.csv")
-    fig, axis = figure(
-        "Forward throughput at a fixed workload",
-        "RTX A6000    /    1,024 inputs of 121 tokens    /    Median of three passes with FP16 autocast",
-        3.6,
-        left=0.10,
-    )
-    axis.set_xscale("log", base=2)
-    axis.set_xticks(table.batch, table.batch.astype(str))
-    axis.set(
-        xlabel="Inputs per batch",
-        ylabel="Inputs per second",
-        ylim=(0, 335),
-        xlim=(0.87, 1210),
-    )
-    axis.fill_between(
-        table.batch,
-        table["items"] / table.max_seconds,
-        table["items"] / table.min_seconds,
-        color="#c9dedc",
-    )
-    axis.plot(table.batch, table.items_per_second, color=TEAL, marker="o", ms=5, lw=2)
-    for size, offset in [(1, (0, 19)), (8, (0, 14)), (512, (0, 12))]:
-        row = table[table.batch == size].iloc[0]
-        axis.annotate(
-            f"{row.items_per_second:.1f} / s",
-            (size, row.items_per_second),
-            xytext=offset,
-            textcoords="offset points",
-            ha="left" if size == 1 else "center",
-            weight="bold",
-            fontsize=9,
-        )
-    save(fig, "throughput")
-
-
 def main():
     plt.rcParams.update(
         {
@@ -282,7 +408,7 @@ def main():
         }
     )
     FIGURES.mkdir(exist_ok=True)
-    for draw in (judge, autocast, seeds, extension, throughput):
+    for draw in (methodology, judge, diversity, seeds, extension, overlap):
         draw()
 
 

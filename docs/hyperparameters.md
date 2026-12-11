@@ -1,10 +1,10 @@
-# Which settings came from the paper?
+# Training settings and their sources
 
-I used the saved settings for the CreiLOV experiment in [Blalock et al., *Functional alignment of protein language models via reinforcement learning*](https://www.nature.com/articles/s41467-026-77557-2). The paper describes the experiments. The [authors’ code and data](https://github.com/RomeroLab/RLXF/tree/ccf68ae56917f5794deadd5d91b1074924d43703) tell me which values they actually saved for each run. Where those sources differ, I’ve identified what I used.
+The same word can describe very different amounts of work in this experiment. A batch of 128 examples trains one fluorescence predictor. A batch of one in the authors’ reinforcement learning code refers to a single starting protein. The language model can generate several complete sequences from that one starting point.
 
-The authors released a configuration for supervised fine-tuning (SFT) and several for proximal policy optimization (PPO). A configuration records the values for one run. It doesn’t tell me every value the authors tried or why they picked a particular one.
+This guide separates settings in [the paper](https://www.nature.com/articles/s41467-026-77557-2), values in the [authors’ code and data](https://github.com/RomeroLab/RLXF/tree/ccf68ae56917f5794deadd5d91b1074924d43703) and choices I made for the extension. The saved configurations identify particular runs. They don’t show that the authors compared every possible value.
 
-## How much training did each model get?
+## How much training took place?
 
 | Model | What counts as one example? | Examples per batch | Training completed |
 | --- | --- | --- | --- |
@@ -13,11 +13,13 @@ The authors released a configuration for supervised fine-tuning (SFT) and severa
 | ESM-2 during archived PPO | One complete sequence generated from the same starting protein | 2 sequences, then 3 | 2 updates |
 | ESM-2 during my extension | One complete sequence generated during that round | 1,024 collected per round, 32 per update | 100 rounds, or 6,400 updates |
 
-The 100 and 1,000 draws in the results tables are evaluation samples. They don’t increase the number of training examples. The [reproduction guide](reproduction.md) describes where the examples came from.
+The authors also evaluated 100 and 1,000 draws. These are counts of sequences sampled after training. The [reproduction guide](reproduction.md) explains how they enter the reported results.
 
-## The 100 fluorescence predictors
+## Fluorescence prediction
 
-The authors report a grid search in [Supplementary Tables 2–4](https://pmc-oa-opendata.s3.amazonaws.com/PMC13662182.1/41467_2026_77557_MOESM1_ESM.pdf). I used the settings in their `CreiLOV/reward_models/Training_MLP_Ensemble.py`. I couldn’t establish the full grid, the scores for individual trials or the original random seeds.
+The authors trained 100 neural networks to estimate log fluorescence from a sequence. Each network learned from the same measurements, starting from different random weights. I used the archived data split and the settings in the authors’ `Training_MLP_Ensemble.py`.
+
+[Supplementary Tables 2–4](https://pmc-oa-opendata.s3.amazonaws.com/PMC13662182.1/41467_2026_77557_MOESM1_ESM.pdf) describe a grid search for predictor settings. The complete grid, individual trial scores and original initialization seeds were unavailable.
 
 | Setting | Value in the reproduction | Where it came from |
 | --- | --- | --- |
@@ -33,13 +35,13 @@ The authors report a grid search in [Supplementary Tables 2–4](https://pmc-oa-
 | Random seed | 0, set once for all 100 models | I needed a repeatable starting point. Each model still received different initial weights. |
 | Arithmetic | 32-bit storage with TF32 allowed for matrix multiplication on the A6000 | My batched implementation. [Timing and precision details](performance.md) |
 
-For the original training stages, Adam inherited PyTorch’s default decay factors of 0.9 and 0.999, a numerical stabilizer of 0.00000001 and AMSGrad disabled. The [environment lock](../uv.lock) records the library versions.
+The archived training stages used Adam’s default decay factors of 0.9 and 0.999, a numerical stabilizer of 0.00000001 and AMSGrad disabled. See the [environment lock](../uv.lock) for the exact library versions.
 
-## Where did the 86 teaching sequences come from?
+## Selecting examples for supervised training
 
-Before SFT, the authors used a search procedure called simulated annealing. They kept the best sequence from each of 100 searches and removed duplicates. That left 86 examples. I reused those examples so that a different search result wouldn’t change the data I used for SFT.
+The authors used simulated annealing to search for sequences with high predicted fluorescence. This search sometimes accepts a lower score, especially early on. The authors kept the highest-scoring sequence from each search. Removing duplicates left 86 examples. I reused those examples so that rerunning the search wouldn’t introduce another source of variation.
 
-The following are the authors’ settings from `CreiLOV/simulated_annealing/Running_SA.py`, the saved parameter file and [Supplementary Table 5](https://pmc-oa-opendata.s3.amazonaws.com/PMC13662182.1/41467_2026_77557_MOESM1_ESM.pdf). The numbers describe how they obtained the examples.
+The settings below come from the released `Running_SA.py`, its saved parameter file and [Supplementary Table 5](https://pmc-oa-opendata.s3.amazonaws.com/PMC13662182.1/41467_2026_77557_MOESM1_ESM.pdf). They describe the search that produced the teaching examples.
 
 | Setting | What the authors recorded |
 | --- | --- |
@@ -54,11 +56,11 @@ The following are the authors’ settings from `CreiLOV/simulated_annealing/Runn
 
 ## Supervised fine-tuning
 
-The authors report 1,000 Optuna trials in [Supplementary Table 6](https://pmc-oa-opendata.s3.amazonaws.com/PMC13662182.1/41467_2026_77557_MOESM1_ESM.pdf). A trial is a separate training run with a set of proposed settings. The selected SFT run lasted **one epoch**, meaning one pass through the teaching examples. With 86 examples and batches of eight, the last batch had six.
+The 1,000 Optuna trials in [Supplementary Table 6](https://pmc-oa-opendata.s3.amazonaws.com/PMC13662182.1/41467_2026_77557_MOESM1_ESM.pdf) refer to the authors’ search for training settings. Their selected supervised fine-tuning (SFT) run took one pass through 86 sequences. At eight sequences per batch that gives ten full batches and one final batch of six.
 
-I reconstructed which letters to hide by comparing each example with natural CreiLOV, as described in the paper. I trained ESM-2 to predict the hidden letters. The authors gave a larger weight to errors on examples with higher predicted fluorescence. Their formula for that weight was $(\mathrm{fitness} - 4.1498)/(4.201938 - 4.1498)$.
+The model had to predict the hidden letters in each example. I reconstructed the masks using the natural sequence described in the Methods section. Errors on examples with higher predicted fluorescence contributed more to the loss. The weight assigned to each example was $(\mathrm{fitness} - 4.1498)/(4.201938 - 4.1498)$.
 
-The [SFT configuration, version 6](../implementation/configs/sft-650m-v6.yaml) uses the word “layers” for named arrays of weights and biases. Several arrays can belong to one transformer layer. The first update selected 25 arrays.
+The [SFT configuration](../implementation/configs/sft-650m-v6.yaml) counts individually named arrays of weights and biases as “layers.” Several of these arrays can belong to a single transformer layer. The optimizer initially selected 25 arrays.
 
 | Name in the file | Saved value | What it means |
 | --- | --- | --- |
@@ -83,13 +85,17 @@ The [SFT configuration, version 6](../implementation/configs/sft-650m-v6.yaml) u
 | `use_weights` | `1` | The score of each teaching sequence determines how much its errors count. |
 | `warm_restart` | `1` | The learning rate follows a cosine curve and periodically restarts. |
 
-The training code used Adam with a separate learning rate for each selected array. It restarted the cosine schedule every ten updates. I used 32-bit precision for SFT. The original data loader requested 32 worker processes. My optimized version used zero because all 86 examples already fit in memory. I clipped gradients only for arrays the optimizer updated.
+The SFT run used 32-bit precision and a separate learning rate for each selected array. The learning rate followed a cosine curve with a restart every ten updates. I limited gradient clipping to the selected arrays. The original data loader requested 32 worker processes. The optimized code used none because the 86 examples already fit in memory.
 
 ## The authors’ PPO run
 
-I used [PPO configuration 12](../implementation/configs/ppo-650m-v12.yaml). The authors attribute their PPO settings to Optuna in [Supplementary Table 7](https://pmc-oa-opendata.s3.amazonaws.com/PMC13662182.1/41467_2026_77557_MOESM1_ESM.pdf). I found [18 saved configurations](../results/implementation/verification/archived-ppo-configs.csv) with the same rollout budget. I don’t know how many other trials they ran, which values they searched or what score they used to rank them.
+The authors used proximal policy optimization (PPO) to train the model on feedback from the predictors. I used [configuration 12](../implementation/configs/ppo-650m-v12.yaml). [Supplementary Table 7](https://pmc-oa-opendata.s3.amazonaws.com/PMC13662182.1/41467_2026_77557_MOESM1_ESM.pdf) attributes the settings to Optuna. The [18 archived configurations](../results/implementation/verification/archived-ppo-configs.csv) all have the same rollout budget. They don’t establish how many other trials ran or how the authors ranked them.
 
-Three names in the file are easy to misread. `batch_size` counts starting proteins. `num_sequences` counts how many sequences the model generated for each starting protein. `num_updates` sets the first learning rate cycle. In this run, one parent gave two rollouts in the first epoch and three in the second.
+Three settings explain why the whole run took two updates.
+
+- `batch_size` counts the starting proteins. There was one.
+- `num_sequences` counts the sequences generated from that protein. There were two in the first epoch and three in the second.
+- `iterations` counts the times the optimizer used each group. It used each group once. The similarly named `num_updates` determines the first learning rate cycle.
 
 | Name in the file | Saved value | What it means |
 | --- | --- | --- |
@@ -135,19 +141,19 @@ Three names in the file are easy to misread. `batch_size` counts starting protei
 | `use_scheduler` | `1` | The learning rate changes during training. |
 | `warm_restart` | `1` | The learning rate follows a cosine curve and periodically restarts. |
 
-### What happened during the two updates?
+### How the saved values affected training
 
-The first update selected 27 arrays of weights and biases. The second selected 82 after applying the configured limit. A selected array can still receive no gradient. That distinction mattered in the [autocast investigation](ppo-investigation.md#why-the-optimized-run-diverged).
+The optimizer selected 27 weight arrays for the first update and 82 for the second. Adam’s first learning rate cycle lasted one update. The next cycle was twice as long. The GPU run used mixed 16-bit precision and stored some intermediate values in BF16.
 
-The authors’ code took the fifth percentile of the predictions for each sequence, chose the highest of those scores and divided it by 4.1498. That was the main term in the reward shared by the batch. The code also included small terms for differences between sequences and for drifting from the SFT model.
+For each sequence the authors used the fifth percentile across the 100 predictors. The highest of these scores divided by 4.1498 supplied the main part of the shared reward. Two smaller terms accounted for differences between sequences and divergence from the SFT model.
 
-For each edited letter, the code compared its probability under the current model with its probability under the frozen SFT model. The probability of choosing the position was absent from that ratio. The code averaged the resulting losses across sequences and edits.
+For each edit the code compared the probability of the chosen letter under the current model with its probability under the SFT model. That ratio excluded the probability of selecting the position. The code averaged the losses across edits and sequences.
 
-Adam used a cosine schedule with a first cycle of one update and a second cycle twice as long. The CUDA run used automatic 16-bit mixed precision. The archived code stored some intermediate values in BF16. It saved the current weights and an exponential moving average after each update. The files label those updates 0 and 1. The charts call them the first and second updates.
+The program saved both the current weights and an exponential moving average after each update. Files numbered 0 and 1 correspond to updates 1 and 2 in the [training comparison](ppo-investigation.md).
 
-## My five-edit extension
+## Extended PPO
 
-These are **my experiment settings**. I wanted a longer run in which each sequence received credit for its own score. I used a single configuration and did no search for the best values. The [recorded configuration](../extension/configs/recorded.json) includes the starting model’s file hash and the exact list of trainable arrays.
+I wanted each sequence to receive feedback on its own score. I also wanted to observe training over many rounds. I ran one configuration. These settings document what I tested and leave the question of the best values open.
 
 | Choice | What I used and why |
 | --- | --- |
@@ -162,9 +168,11 @@ These are **my experiment settings**. I wanted a longer run in which each sequen
 | Arithmetic | BF16 for selected calculations and saved intermediate values, with 32-bit master weights |
 | Seeds | 2549 for training, 8031 for the baseline and 7028 for evaluation. The separate baseline sample kept it independent of evaluation. |
 
-## What did I measure after training?
+The [run record](../extension/configs/recorded.json) includes the starting checkpoint’s file hash and the names of all selected weights.
 
-I used the median prediction for the fluorescence comparisons. The normalized fifth percentile belongs to the training reward. The [extension results](extension.md) show both and explain why they answer different questions.
+## Evaluation
+
+The headline fluorescence tables use the median of the 100 predictions. The training reward uses the normalized fifth percentile. Each summarizes the same predictors differently. [How the evaluations compare](extension.md)
 
 | Item | Source and interpretation |
 | --- | --- |
@@ -179,4 +187,4 @@ I used the median prediction for the fluorescence comparisons. The normalized fi
 | Measurements in cells | The workbook groups results below 0.69 times the parent, from 0.69 through 1.00 and above 1.00. I averaged three measurements per variant and used a two-sided, equal-variance t test for group comparisons. |
 | Quantum yield | I averaged the three values in the authors’ workbook. I didn’t fit the raw spectra. |
 
-[Back to the README](../README.md) · [Reproduction guide](reproduction.md) · [Source hashes](../results/implementation/verification/manifest.json)
+[README](../README.md) · [Reproduction guide](reproduction.md) · [Original file hashes](../results/implementation/verification/manifest.json)
