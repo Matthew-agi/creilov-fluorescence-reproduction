@@ -1,14 +1,26 @@
-# Did the two PPO updates improve on supervised fine-tuning?
+# How much of the PPO result was noise?
 
-**We could reproduce a gain as large as the paper’s in one run. We could also reproduce a loss of the same size.** The only run that beat supervised fine-tuning (SFT) after both updates returned the same sequence in all 1,000 draws.
+In [the CreiLOV study](https://www.nature.com/articles/s41467-026-77557-2), Blalock et al. first taught a protein language model to predict missing letters in 86 examples. This was supervised fine-tuning (SFT). They then used proximal policy optimization (PPO) to train it on scores for sequences it generated itself.
 
-The discrepancy described here arose while comparing two paths in our own reproduction on PyTorch 2.6.0. We lack the authors’ original runtime and cannot infer which gradients they obtained.
+The authors reported a mean predicted log fluorescence of 4.184 after SFT and 4.199 after PPO. How often would I get that **+0.015** if I trained again?
 
-We investigated two questions. How much did the result depend on the training seed? Why did a faster implementation produce a much larger weight update from the same starting checkpoint?
+I had two sources of randomness to consider. I could ask the same trained model for another sample of sequences. I could also go back to the SFT model, run PPO again and end up with a different model. I looked at both.
 
-## Training variation
+## What if I just sampled again?
 
-We ran the authors’ archived PPO code from a common reconstructed SFT checkpoint. The first update used two rollouts and the second used three. We evaluated the exponential moving average (EMA) after each update with the same batched study sampler, evaluation seed 7028 and 100 frozen predictors. All draws in this table had exactly five edits. Each cell averages the median predicted log fluorescence per sequence, counting repeated draws.
+The paper’s [Supplementary Table 11](https://pmc-oa-opendata.s3.amazonaws.com/PMC13662182.1/41467_2026_77557_MOESM1_ESM.pdf) reports 100 draws per model. I had 1,000 draws from my SFT model, each scored by the same 100 fluorescence predictors. The score for each draw was the median prediction.
+
+I drew two groups of 100 scores at random from those 1,000, allowing repeats. I subtracted one group’s average from the other and repeated the comparison 200,000 times.
+
+In 95% of comparisons, the difference fell between **−0.00406 and +0.00405**. None reached 0.014 in either direction. I used 0.014 because the authors rounded both means to three decimals.
+
+I would have been surprised to see a difference as large as the paper’s just from sampling my SFT model twice. This calculation only describes the scores I observed from my model. I didn’t have the authors’ SFT weights.
+
+## What if I trained again?
+
+I ran the authors’ archived PPO code three times. Each run started with the same SFT weights and used the same 100 predictors. I changed the training seed, the number that starts the random number generator.
+
+Each run had two updates. ESM-2 generated two complete sequences for the first and three for the second. After each update I evaluated the model’s exponential moving average (EMA), a running average of the weights. I asked for 1,000 sequences with five edits and used the same evaluation seed, 7028, every time.
 
 | Training seed | After update 1 | After update 2 | Final change from SFT | Distinct final sequences / 1,000 |
 | --- | ---: | ---: | ---: | ---: |
@@ -17,55 +29,84 @@ We ran the authors’ archived PPO code from a common reconstructed SFT checkpoi
 | [2550](../results/experiments/seed-variance/seed-2550/) | 4.19512 | 4.21053 | +0.01583 | 1 |
 | [2551](../results/experiments/seed-variance/seed-2551/) | 4.19497 | 4.17849 | −0.01622 | 998 |
 
-The independent observations for training variability are the **three training runs**. All three share the same SFT weights and reward ensemble. The intervals below use a one-sample Student’s t test on the three differences from SFT with two degrees of freedom. With three runs, these intervals are sensitive to distributional assumptions.
+![Each row follows a training run from its first to its second update. Zero means it scored the same as SFT.](../results/figures/seeds.png)
 
-| Checkpoint | Mean change | Between-seed SD | 95% interval for mean change | Two-sided p |
+With seed 2550 I reproduced a gain about the size of the published one. That model gave me the same sequence all 1,000 times. With seed 2551 I got 998 different sequences and a loss of roughly the same size.
+
+### How much confidence do I have in the average?
+
+I have three independent PPO runs from one starting model. Drawing 1,000 sequences from each gives me a better estimate of each model’s score. It still leaves me with three observations of how training varies.
+
+| Checkpoint | Mean change | Standard deviation across runs | 95% interval for mean change | Two-sided p |
 | --- | ---: | ---: | ---: | ---: |
 | Update 1 | −0.00007 | 0.00071 | [−0.00184, +0.00170] | 0.878 |
 | Update 2 | −0.00023 | 0.01602 | [−0.04002, +0.03957] | 0.983 |
 
-The second update increased the spread across seeds. The interval includes both a meaningful improvement and a meaningful regression. These results leave the average effect uncertain. We did not run a randomized-reward or random-weight control.
+For each update I subtracted the SFT mean from each run’s mean. The table uses a one-sample Student’s t interval and a two-sided test against zero, with two degrees of freedom. With only three runs the interval depends heavily on the assumptions of that test.
 
-### How much can sampling alone explain?
+The average change after PPO was **−0.00023**. The interval includes gains and losses considerably larger than 0.015. I couldn’t tell whether the expected gain was positive. I also didn’t run a control with random rewards or randomly perturbed weights, so these results can’t show that PPO behaved like either one.
 
-The paper reports a change from 4.184 to 4.199 on 100 draws per model. To estimate sampling variation at that budget, we drew two independent groups of 100 scores with replacement from our 1,000 SFT scores and subtracted their means. Across 200,000 comparisons, the central 95% fell between −0.00406 and +0.00405. None reached an absolute gap of 0.014, the lower bound implied by rounding the two published means to three decimals. [Supplementary Table 11](https://pmc-oa-opendata.s3.amazonaws.com/PMC13662182.1/41467_2026_77557_MOESM1_ESM.pdf)
+[Three-run summary](../results/experiments/seed-variance/summary.json) · [Saved predictions](../results/experiments/seed-variance/) · [Analysis code](../experiments/seed_variance/analyze.py)
 
-The paper’s +0.015 exceeds the sampling variation we observed for a fixed SFT model. It is comparable to the 0.01602 standard deviation across our retrained PPO policies. This bootstrap describes our SFT distribution. The authors’ intermediate SFT checkpoint and repeated training seeds were unavailable for that comparison.
+## What feedback did PPO receive?
 
-### What feedback did PPO receive?
+Suppose the model produces two sequences. One gets a high score and the other gets a low score. I would expect those two scores to affect how the model learns from the two sequences.
 
-The [archived settings](../implementation/configs/ppo-650m-v12.yaml) assign the best sequence’s relative score to every action in the batch. For a fixed batch and a positive, detached total reward, that scalar factors out of the clipped objective. It changes the scale of the policy gradient while preserving its direction. The lower-scoring trajectory receives the same scalar as the higher-scoring trajectory. This is a property of the objective. The effect of replacing the reward on the complete training run remains unmeasured.
+The [archived configuration](../implementation/configs/ppo-650m-v12.yaml) uses the higher score to calculate one reward for the entire batch. The edits have different probabilities, so their contributions to the update can differ. But the reward itself gives no indication of which sequence scored better.
 
-![Changes across the two updates](../results/figures/seeds.png)
+There’s a useful mathematical consequence. For a fixed batch, a positive reward that stays constant during differentiation factors out of both terms in the clipped PPO loss. Multiplying the whole loss by the same positive number changes the size of its gradient and leaves its direction unchanged. The next batch and the optimizer can still affect how training evolves. I didn’t isolate the effect of the reward in a separate training run.
 
 ## Why the optimized run diverged
 
-The fast implementation returned one eight-edit sequence in 1,000 draws. We compared the first **raw** policy update with the same SFT parent before looking at the final EMA scores. All four runs used training seed 2549. The two archived runs shared the same runner, PPO source and configuration hashes. The only experimental change within that pair was the autocast weight cache setting.
+I also ran a version of PPO that grouped calculations to save time. I saved the input the model saw at each decision and replayed those inputs together when calculating gradients. I expected the update to stay approximately the same.
 
-| Implementation | Cache setting | Tensors changed / 27 | First update L2 norm | Cosine to optimized default | Mean after both updates | Actual edits |
+With training seed 2549 the archived code returned 538 distinct five-edit sequences. My implementation returned one eight-edit sequence over and over. The [sampling rule](extension.md#why-did-i-get-73-edits) explains how a request for five edits could produce eight. It didn’t explain why the two models differed in the first place.
+
+### How large should the first update have been?
+
+I compared the weights directly, before averaging them. I subtracted the starting SFT weights from the weights after the first PPO update and measured the length of that difference, called the L2 norm.
+
+The two lengths were **0.510608 and 11.573489**. A 22.7-fold difference seemed large for a change in how I grouped the calculations. I checked which weights actually moved. In the archived run only 11 of the 27 selected tensors changed. A tensor here is one named array of weights or biases. Those 11 arrays contained only 12,833 values. All 27 together contained 27,879,713.
+
+That gave me a way to check the explanation. On the first step of Adam, the optimizer used here, a weight with a sufficiently large gradient moves by roughly its learning rate. If array $i$ has $n_i$ participating values and learning rate $\eta_i$, the approximate length of the update is
+
+$$
+\lVert\Delta w\rVert_2 \approx \sqrt{\sum_i n_i\eta_i^2}.
+$$
+
+This approximation assumes the gradient is large relative to Adam’s small numerical stabilizer. Using the [recorded learning rates](../implementation/configs/ppo-650m-v12.yaml), I got the following estimates.
+
+| Weights included | Estimated length | Measured length |
+| --- | ---: | ---: |
+| 10 normalization arrays and the output bias | 0.510612 | 0.510608 |
+| All 27 selected arrays | 11.575133 | 11.573489 |
+
+That accounted for the size of the discrepancy. Why were the other 16 arrays missing?
+
+### What happened when I disabled the cache?
+
+PyTorch can run some operations at lower precision to save time. Its autocast feature can keep a lower-precision copy of a weight and reuse it. The archived loop first made those copies while gradient tracking was off. Later it reused them for a calculation that needed gradients. PyTorch had no connection back to the original linear weights.
+
+I reran the archived code with caching disabled. I kept the same code, configuration, starting model and training seed. All 27 arrays changed. I also checked the direction of the update. A cosine similarity of 1 means two updates point in exactly the same direction. Zero means they’re perpendicular.
+
+| Implementation | Cache setting | Tensors changed / 27 | First update length | Similarity to optimized run with replay cache off | Mean after both updates | Actual edits |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | Archived | On throughout | 11 | 0.510608 | 0.0441 | 4.19441 | 5 |
 | Archived | Off throughout | 27 | 11.573473 | 0.9957 | — | — |
 | Optimized | Off during replay | 27 | 11.573489 | 1.0000 | 3.99885 | 8 |
 | Optimized | On during replay | 27 | 11.573358 | 0.9048 | 3.98061 | 8 |
 
-The archived cache-off run stopped after saving its first checkpoint. That checkpoint isolates the first-update discrepancy. It cannot establish the final score. The two optimized scores describe eight-edit outputs and fall outside the five-edit comparison. [Recorded checkpoint comparisons](../results/experiments/autocast/first-update.csv)
+![Disabling the cache in the archived loop brought its first update close to the optimized update in both size and direction](../results/figures/autocast.png)
 
-The original archived run updated ten normalization tensors and the output bias, covering 12,833 elements. Turning off the cache brought all 27 selected tensors into the update, covering 27,879,713 elements. The first update became 22.7 times larger. Its direction nearly matched the optimized default. Changing gradient clipping scope alone in the optimized path produced identical first-update weights.
+The final two columns use the averaged model after both updates. The archived run with caching disabled stopped after saving the first update. The two eight-edit results fall outside the five-edit comparison. Changing the scope of gradient clipping alone produced identical first-update weights in the optimized runs.
 
-### Checking the explanation quantitatively
+[Recorded weight comparisons](../results/experiments/autocast/first-update.csv)
 
-For the first Adam step, when the effective gradient dominates the optimizer epsilon, each participating coordinate moves by about its assigned learning rate. For tensors of size $n_i$ with rates $\eta_i$, the approximate update norm is $\sqrt{\sum_i n_i \eta_i^2}$. The [archived learning rate schedule](../implementation/configs/ppo-650m-v12.yaml) and the two candidate sets of tensors predict norms of **0.510612** and **11.575133**. The observed norms were **0.510608** and **11.573489**. This calculation motivated the cache comparison. The saved first checkpoints provide the direct test.
+### Could I reproduce this without ESM-2?
 
-![First update comparison](../results/figures/autocast.png)
+I used a small linear layer followed by a normalization layer. I gave it random inputs on an RTX A6000 running PyTorch 2.6.0 and CUDA 12.4. I checked whether PyTorch calculated gradients for the linear layer after the initial pass with tracking off.
 
-### Why the two cache switches behaved differently
-
-The [standalone diagnostic](../experiments/autocast/check.py) uses synthetic tensors and runs with `uv run --locked python -m experiments.autocast.check` on CUDA. It prints the gradient connections for each replay and restores the original cache-clearing behavior before its final control.
-
-On an RTX A6000 with PyTorch 2.6.0 and CUDA 12.4, we tested a small linear layer followed by layer normalization. A forward pass with gradients disabled populated the mixed-precision weight cache. Reusing those copies left the linear layer disconnected from the gradient calculation. The normalization parameters still had gradients.
-
-| Isolated test after the initial forward pass | Linear layer received gradients |
+| What I did after the initial pass | Linear layer received gradients |
 | --- | --- |
 | Cache enabled, ordinary backward | No |
 | Cache disabled, ordinary backward | Yes |
@@ -74,8 +115,16 @@ On an RTX A6000 with PyTorch 2.6.0 and CUDA 12.4, we tested a small linear layer
 | Two replays with worker cache clearing suppressed | No |
 | Two replays after restoring cache clearing | Yes |
 
-PyTorch shares cached weights across threads and tracks autocast nesting per thread. The first replay on the backward worker reused disconnected weights. Exiting that replay cleared the cache, so the second replay created new copies with gradient tracking. This explains why enabling the cache inside the optimized replay still updated all 27 tensors. [PyTorch cache implementation](https://github.com/pytorch/pytorch/blob/v2.6.0/aten/src/ATen/autocast_mode.cpp#L34-L44) · [Context exit](https://github.com/pytorch/pytorch/blob/v2.6.0/torch/amp/autocast_mode.py#L357-L360) · [Replay implementation](../implementation/ppo/fast_policy.py)
+A replay means repeating a calculation while working backwards through the network. The first replay on PyTorch’s worker thread reused the disconnected copies. Leaving that replay cleared the cache. The second replay created new copies with gradient tracking on. Preventing the worker from clearing the cache made the gradients disappear again.
+
+This accounts for the difference between the two implementations **in my environment**. I don’t know which weights received gradients in the authors’ original training run.
+
+[PyTorch weight cache](https://github.com/pytorch/pytorch/blob/v2.6.0/aten/src/ATen/autocast_mode.cpp#L34-L44) · [When PyTorch clears the cache](https://github.com/pytorch/pytorch/blob/v2.6.0/torch/amp/autocast_mode.py#L357-L360) · [Synthetic test](../experiments/autocast/check.py)
 
 ## Verify the evidence
 
-Run `uv run --locked python -m evaluation` from the repository root. The [analysis](../experiments/seed_variance/analyze.py) recalculates the [seed statistics and bootstrap](../results/experiments/seed-variance/summary.json) from six EMA prediction files and the SFT baseline on CPU. Each draw directory includes its checkpoint hash and evaluation seed. The checkpoint comparisons and isolated GPU observations are recorded measurements. Recomputing those requires the original remote weights or GPU runtime.
+From the repository root, `uv run --locked --python 3.11 python -m evaluation` recalculates the training and sampling statistics from the stored predictions. It checks the recorded weight comparisons against the saved summary. Measuring those weight changes again would require the original remote checkpoints.
+
+The separate CUDA command `uv run --locked --python 3.11 python -m experiments.autocast.check` runs the small network with synthetic inputs.
+
+[Back to the README](../README.md) · [What I changed in the extension](extension.md)

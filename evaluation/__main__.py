@@ -41,7 +41,7 @@ def draws(folder):
     return frame["median"].to_numpy(float)
 
 
-def reproduction(audit):
+def correlations():
     folder = STUDY / "judge"
     held = pd.read_parquet(folder / "held-out.parquet")
     with np.load(folder / "held-out-members.npz") as ensemble:
@@ -54,26 +54,52 @@ def reproduction(audit):
     for metric in ["pearson", "spearman"]:
         measured = held["median"].corr(held["log_mean"], method=metric)
         np.testing.assert_allclose(measured, recorded[metric])
+    return table(
+        ["Correlation with measured fluorescence", "Published", "My predictors"],
+        [
+            ["Pearson", "0.940", f"{recorded['pearson']:.5f}"],
+            ["Spearman", "0.933", f"{recorded['spearman']:.5f}"],
+        ],
+    )
+
+
+def reproduction(audit):
     archived = np.mean([row["mean_first_100"] for row in audit["updates"][-1]["seeds"]])
     return table(
-        ["Metric", "Published", "Reproduction"],
+        ["Mean predicted log fluorescence", "Published", "My evaluation"],
         [
-            ["Judge · Pearson correlation", "0.940", f"{recorded['pearson']:.5f}"],
-            ["Judge · Spearman correlation", "0.933", f"{recorded['spearman']:.5f}"],
             [
                 "Pretrained ESM-2",
                 "4.030",
                 f"{draws(STUDY / 'pretrained')[:100].mean():.5f}",
             ],
             ["SFT", "4.184", f"{draws(STUDY / 'sft')[:100].mean():.5f}"],
-            ["PPO · mean across three training seeds", "4.199", f"{archived:.5f}"],
+            ["PPO", "4.199", f"{archived:.5f}"],
             [
-                "Authors’ released PPO checkpoint",
-                "4.199",
+                "Authors’ released PPO model scored by my judge",
+                "—",
                 f"{draws(STUDY / 'released')[:100].mean():.5f}",
             ],
         ],
     )
+
+
+def ppo_gains(audit):
+    sft = draws(STUDY / "sft")
+    runs = audit["updates"][-1]["seeds"]
+    rows = [["Paper, 100 draws", "4.184", "4.199", "+0.015"]]
+    for n, key in [(100, "mean_first_100"), (1000, "mean")]:
+        before = sft[:n].mean()
+        after = np.mean([run[key] for run in runs])
+        rows.append(
+            [
+                f"My three runs, {n:,} draws per model",
+                f"{before:.5f}",
+                f"{after:.5f}",
+                f"{after - before:+.5f}".replace("-", "−"),
+            ]
+        )
+    return table(["Comparison", "SFT", "PPO", "Change"], rows)
 
 
 def search():
@@ -121,10 +147,10 @@ def search():
     return table(
         [
             "Model",
-            "Full pool mean",
-            "Random 1,000 mean",
+            "Mean of all combinations",
+            "Mean of 1,000 random draws",
             "Best of 1,000",
-            "Exhaustive best",
+            "Best overall",
         ],
         rows,
     )
@@ -182,16 +208,16 @@ def throughput():
         curve["items"] / curve.total_seconds, curve.items_per_second
     )
     return table(
-        ["Workload on one A6000", "Original", "Batched", "Throughput gain"],
+        ["Workload on one A6000", "One at a time", "Batched", "Throughput gain"],
         [
             [
-                "Predictor training, updates across all active models per second",
+                "Predictor updates per second",
                 f"{rates.serial:,.0f}",
                 f"{rates.batched:,.0f}",
                 f"**{rates.batched / rates.serial:.1f}×**",
             ],
             [
-                "ESM-2 forward passes, inputs per second",
+                "ESM-2 inputs per second",
                 f"{curve.loc[1, 'items_per_second']:.2f}",
                 f"{curve.loc[512, 'items_per_second']:.2f}",
                 f"**{curve.loc[512, 'items_per_second'] / curve.loc[1, 'items_per_second']:.2f}×**",
@@ -246,8 +272,10 @@ def main():
     current = path.read_text()
     rendered = current
     for section, values in [
+        ("correlations", correlations()),
         ("reproduction", reproduction(audit)),
         ("throughput", throughput()),
+        ("gains", ppo_gains(audit)),
         ("search", search()),
     ]:
         start = f"<!-- {section}:start -->"

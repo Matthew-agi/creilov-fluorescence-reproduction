@@ -1,111 +1,154 @@
-# CreiLOV fluorescence prediction with ESM-2 and PPO
+# Did reinforcement learning improve predicted fluorescence in CreiLOV?
 
-**Does reinforcement learning improve predicted fluorescence beyond supervised fine-tuning (SFT)?** I reproduced the paper’s fluorescence prediction accuracy. The gain from proximal policy optimization (PPO) was less consistent. Across three runs, one matched the reported gain, one barely changed, and one lost about as much as the first gained.
+I reproduced and extended the CreiLOV experiment in [*Functional alignment of protein language models via reinforcement learning*](https://www.nature.com/articles/s41467-026-77557-2) by Blalock et al. (*Nature Communications*, 2026).
 
-In a [100-round extension](#extending-ppo-to-five-edits), PPO improved the mean predicted score and the best score among 1,000 random draws. When I scored every five-edit combination in each model’s proposal pool, SFT and extended PPO found the same ten leaders.
+What caught my attention was how little reinforcement learning the authors did. The 1,000 sequences I’d been reading about were for evaluation. **For the first training update, the model generated two sequences. For the second, it generated three. That was it.**
 
-[Paper by Blalock et al.](https://www.nature.com/articles/s41467-026-77557-2) · [Authors’ code](https://github.com/RomeroLab/RLXF/tree/ccf68ae56917f5794deadd5d91b1074924d43703) · [Implementation](implementation/) · [Extension](extension/) · [Verify the results](#verify-the-results)
+There was quite a bit of work leading up to those five sequences. I wanted to know how much of the improvement came from that earlier training. I also wanted to see what would happen if I gave the model considerably more examples to learn from.
 
-## Reproducing the CreiLOV experiment
+I reproduced the accuracy of the authors’ fluorescence predictors. I could also reproduce the improvement they reported for reinforcement learning, but only in one of three runs. When I extended the experiment, the result depended on how I asked the model to generate sequences.
 
-CreiLOV is a fluorescent protein. The study trained 100 predictors on measurements of its variants. Together they act as a judge for sequences proposed by ESM-2, a protein language model with 650 million parameters.
+[Reproduction](#what-did-i-reproduce) · [GPU performance](#why-was-training-so-slow) · [PPO results](#did-five-sequences-make-a-difference) · [Extension](#what-happened-when-i-trained-longer) · [Verify the results](#verify-the-results)
 
-I rebuilt the data pipeline, trained all 100 predictors together on one GPU, and fine-tuned ESM-2 on the authors’ 86 teaching sequences. My optimized PPO implementation diverged from the authors’ archived code. **The reproduction table uses the archived PPO code** with three training seeds starting from the same SFT model. I also scored the authors’ released model with my judge.
+## What did I reproduce?
+
+CreiLOV is a fluorescent protein. It absorbs light and gives some of it back at a different wavelength. You can write the version used here as a string of 119 letters. Each letter represents an amino acid. Change five letters and you have a five-edit variant. How bright will it be?
+
+[Chen et al.](https://doi.org/10.1021/acssynbio.2c00662) measured fluorescence for many variants of CreiLOV. Blalock and colleagues used those measurements to train models that could estimate the brightness of a sequence they had never measured. They called the broader approach Reinforcement Learning from eXperimental Feedback (RLXF).
+
+I used the [authors’ code and data](https://github.com/RomeroLab/RLXF/tree/ccf68ae56917f5794deadd5d91b1074924d43703) to reproduce the computational part of their experiment. There are two different jobs for the models.
+
+- **Predict the brightness.** I trained 100 small neural networks. Each saw a protein sequence and tried to predict its measured brightness on a logarithmic scale. I call that score log fluorescence and refer to the 100 predictors together as the judge.
+- **Propose a sequence.** I started with [ESM-2](https://huggingface.co/facebook/esm2_t33_650M_UR50D), a language model with 650 million parameters. Hide a letter in a protein and ESM-2 assigns probabilities to the letters that could fill the blank.
+
+The authors had used their judge to search for promising variants. They released 86 distinct sequences from that search. I used those examples to teach ESM-2 which letters to predict. This was **supervised fine-tuning (SFT)**.
+
+I then let ESM-2 propose its own sequences. The judge scored them and a reinforcement learning algorithm called **proximal policy optimization (PPO)** updated ESM-2. The question was whether PPO added anything to what ESM-2 had already learned from those 86 examples.
+
+### How well could I predict fluorescence?
+
+I used the same three groups of measurements that Blalock et al. released. Each row paired a sequence with its measured fluorescence. I trained on 6,925 rows, used 7,202 for validation to decide which version of each predictor to keep and saved 2,401 for the final test.
+
+Each dot below is a test measurement. The horizontal axis shows what the researchers measured. The vertical axis shows the middle prediction, or median, of my 100 models. A perfect prediction lands on the dashed line.
+
+![Measured and predicted log fluorescence for 2,401 test examples, followed by a histogram of the prediction errors](results/figures/holdout.png)
+
+Pearson correlation measures how closely the predictions follow the measurements along a straight line. Spearman correlation measures how well the predictions rank the variants. Both matched the paper to three decimal places.
+
+<!-- correlations:start -->
+
+| Correlation with measured fluorescence | Published | My predictors |
+| --- | ---: | ---: |
+| Pearson | 0.940 | 0.93992 |
+| Spearman | 0.933 | 0.93269 |
+
+<!-- correlations:end -->
+
+### How well did ESM-2 do?
+
+I asked each version of ESM-2 for 1,000 variants with five edits. To match the sample size in [Supplementary Table 11](https://pmc-oa-opendata.s3.amazonaws.com/PMC13662182.1/41467_2026_77557_MOESM1_ESM.pdf), I used the first 100 draws for this comparison. I counted repeats, took the judge’s median prediction for each draw and averaged the 100 scores. Higher scores mean higher predicted fluorescence.
 
 <!-- reproduction:start -->
 
-| Metric | Published | Reproduction |
+| Mean predicted log fluorescence | Published | My evaluation |
 | --- | ---: | ---: |
-| Judge · Pearson correlation | 0.940 | 0.93992 |
-| Judge · Spearman correlation | 0.933 | 0.93269 |
 | Pretrained ESM-2 | 4.030 | 4.02837 |
 | SFT | 4.184 | 4.19484 |
-| PPO · mean across three training seeds | 4.199 | 4.19525 |
-| Authors’ released PPO checkpoint | 4.199 | 4.19571 |
+| PPO | 4.199 | 4.19525 |
+| Authors’ released PPO model scored by my judge | — | 4.19571 |
 
 <!-- reproduction:end -->
 
-The correlations compare the judge with 2,401 held-out measurements. The other rows report mean predicted log fluorescence over 100 draws per model, matching the sample count in [Supplementary Table 11](https://pmc-oa-opendata.s3.amazonaws.com/PMC13662182.1/41467_2026_77557_MOESM1_ESM.pdf). Each draw contributes the median prediction across the 100 predictors. Repeated sequences count.
+The PPO row compares the authors’ reported score with the average of my three runs using their archived PPO code. For the last row I downloaded the [model the authors released](https://huggingface.co/RomeroLab-Duke/creilov-rlxf-esm2-650m) and evaluated it with my judge. That let me check how close I could get to their result when I skipped retraining ESM-2.
 
-![Predicted versus measured fluorescence and the error distribution on the holdout](results/figures/holdout.png)
+The final scores look quite close. However, my SFT model already scored **4.19484** before PPO. That changes how I interpret the result.
 
-## What changed on the GPU
+## Why was training so slow?
 
-The original trainer ran one predictor at a time. I kept the data on the RTX A6000, batched the matrix operations across predictors, and used CUDA graphs to replay repeated work. Each predictor kept its own weights, shuffled batches, optimizer state and stopping decision.
+After 21 minutes I had trained two of the 100 predictors. All 100 were learning from the same small dataset. Why was I training them one at a time?
+
+The 6,925 training examples and 7,202 validation examples all fit on the GPU. I converted the protein sequences to numbers and stored them on the NVIDIA RTX A6000 along with their measured fluorescence values. That took about 135 MiB of the card’s 48 GiB. I could shuffle the examples and select each new batch without copying the data from the CPU again.
+
+I then grouped the calculations for all 100 predictors into a single set of GPU operations. Each model still started with different weights, saw the examples in a different order and kept its own best result. I used CUDA graphs to record the repeated operations so Python didn’t have to issue each one again for every batch.
+
+**All 100 predictors finished in 24 minutes and 26 seconds.** I compared how many individual model updates each version completed per second. I stopped the original run during its third predictor.
 
 <!-- throughput:start -->
 
-| Workload on one A6000 | Original | Batched | Throughput gain |
+| Workload on one A6000 | One at a time | Batched | Throughput gain |
 | --- | ---: | ---: | ---: |
-| Predictor training, updates across all active models per second | 175 | 7,506 | **42.8×** |
-| ESM-2 forward passes, inputs per second | 30.34 | 279.54 | **9.21×** |
+| Predictor updates per second | 175 | 7,506 | **42.8×** |
+| ESM-2 inputs per second | 30.34 | 279.54 | **9.21×** |
 
 <!-- throughput:end -->
 
-The serial run finished two predictors in 20 min 54 s before starting a third. The batched run finished all 100 in 24 min 26 s. Each completed predictor received 110,000 updates. The resulting judge matched both published correlations to three decimal places.
+I measured ESM-2 separately. I gave it the same 1,024 fill-in-the-blank questions each time and varied how many it answered at once. They took 33.75 seconds individually and 3.66 seconds in two groups of 512. Most of the speedup was already there at 32.
 
-For ESM-2, I grouped independent inputs into batches. Processing the same 1,024 inputs took **33.75 seconds** individually and **3.66 seconds** in two batches of 512. Doubling the batch size again used more memory with no measurable gain. These two speedups cover different parts of the pipeline. [Timing records and calculations](docs/performance.md)
+![ESM-2 processed 30 inputs per second individually and about 280 per second in batches of 512](results/figures/throughput.png)
 
-![Measured ESM-2 forward throughput for eleven batch sizes on the same 1,024 inputs](results/figures/throughput.png)
+[What I timed and how I calculated both speedups](docs/performance.md)
 
-I also changed how PPO computed gradients. My implementation saved the sequence seen at each decision and recomputed the probabilities together before updating the model. I expected this to preserve the update. The five-edit evaluation gave me a reason to check.
+## Why did my optimized PPO run diverge?
 
-## Why the optimized run diverged
+I expected to be able to group some of the calculations during PPO as well. I saved what ESM-2 saw at each decision and recalculated the probabilities together before updating the model.
 
-Starting with the same SFT weights and training seed 2549, the archived code produced **538 distinct five-edit sequences** in 1,000 draws. My optimized version returned **the same eight-edit sequence 1,000 times**. The sampler could exceed the requested five edits, so I compared the weights directly.
+I started both versions from the same SFT model and used the same random seed, the number that determines the sequence of random draws. After training, I asked each for 1,000 five-edit variants. The authors’ code gave me 538 distinct variants. My version gave me **the same sequence 1,000 times. It had eight edits.**
 
-My first PPO update was **22.7 times larger**. I traced the difference to PyTorch’s mixed-precision weight cache (autocast). In my PyTorch 2.6.0 environment, the archived loop reused copies of linear weights created with gradient tracking disabled. Only 11 of the 27 selected tensors changed. Disabling the cache in that loop brought all 27 into the update and raised the cosine similarity between the two updates from **0.0441 to 0.9957**, where 1 means identical direction.
+I went back to the first update. My version had moved the weights **22.7 times as far**. In the archived version, only 11 of the 27 groups of weights selected for training had changed.
 
-![First update size and direction for archived and optimized runs with different cache settings](results/figures/autocast.png)
+To update a weight, PyTorch needs to calculate how changing that weight affects the error. This is its gradient. I found that PyTorch’s automatic mixed precision feature, called autocast, had saved lower-precision copies of the weights during an earlier calculation with gradient tracking off.
 
-**This finding applies to my reproduction.** The authors’ original runtime is unknown. The cache-off control stopped after one update, so it explains the initial divergence but leaves the effect on the final score unresolved. [Controlled comparisons and isolated GPU test](docs/ppo-investigation.md#why-the-optimized-run-diverged)
+When the archived code reused those copies, PyTorch couldn’t trace part of the calculation back to the original weights. I disabled the cache in the archived code and all 27 groups changed. The two updates now pointed in almost exactly the same direction.
 
-## Did the paper’s PPO gain repeat?
+![The first update changed in size and direction when I turned off the weight cache in the archived code](results/figures/autocast.png)
 
-The paper reported a gain of **+0.015** from SFT to PPO. To see how reliably I could reproduce it, I ran the archived PPO code with training seeds 2549, 2550 and 2551. Each run started from the same SFT weights and used the same judge.
+I verified this on my A6000 with PyTorch 2.6.0. I don’t know whether it happened during the authors’ original run. The control with caching disabled stopped after one update. [How I predicted the size of the discrepancy and tested the explanation](docs/ppo-investigation.md#why-the-optimized-run-diverged)
 
-Each PPO run consisted of two updates. ESM-2 generated two complete sequences for the first update, then three more for the second. Each generated training sequence is one rollout. Training targeted 15 edits. The paper’s evaluation asked for five.
+## Did five sequences make a difference?
 
-I saved the moving average of the model weights after each update. I evaluated those six checkpoints and the starting SFT model on **1,000 draws each**, using the same evaluation seed. The reproduction table above uses the first 100 draws from each final model. The chart uses all 1,000 and measures change from the SFT mean of **4.19470**.
+I went back to the archived PPO code and trained three times. I kept the SFT model and judge fixed and changed the random seed. A **rollout** here means generating one complete training sequence. The first update used two rollouts and the second used three. Each rollout targeted 15 edits. The paper evaluated the resulting model on a separate task with five edits.
 
-![Change from SFT after each update for all three seeds, including final diversity](results/figures/seeds.png)
+I saved a copy of the model after each update. I then asked each of those six models and the starting SFT model for 1,000 variants apiece. The chart shows how much each model’s mean score changed relative to SFT.
 
-After the first update, all three models scored within 0.001 of SFT. After the second, the changes were **−0.00029, +0.01583 and −0.01622** in seed order. The only model that improved returned the same sequence on every draw.
+![After the first update all three scores were close to SFT. After the second, one rose, one barely changed and one fell.](results/figures/seeds.png)
 
-The average change was **−0.00023**. The standard deviation across seeds was **0.01602**, about as large as the paper’s reported gain. For comparison, when I repeatedly drew two groups of 100 from the same SFT predictions, 95% of the differences fell within about ±0.004. The result depended heavily on the training seed. Three runs cannot establish whether PPO improved the average score or whether five rollouts caused the variation. [Statistical analysis](docs/ppo-investigation.md) · [Saved predictions](results/experiments/seed-variance/)
+The only run that beat SFT returned the same five-edit sequence on every draw. Its gain was about as large as the loss in another run.
 
-## Extending PPO to five edits
+<!-- gains:start -->
 
-I wanted to understand what PPO could learn from five rollouts. The archived code used the best sequence’s relative score as the reward for **every action in the batch**. Even if one sequence scored much worse, its edits received the same reward as the winner’s. The code also compared action probabilities with the frozen SFT model, even after the first update.
+| Comparison | SFT | PPO | Change |
+| --- | ---: | ---: | ---: |
+| Paper, 100 draws | 4.184 | 4.199 | +0.015 |
+| My three runs, 100 draws per model | 4.19484 | 4.19525 | +0.00042 |
+| My three runs, 1,000 draws per model | 4.19470 | 4.19448 | −0.00023 |
 
-The sampler raised a separate question. It first scored possible edits against the unchanged parent. It applied every replacement above 90% confidence together, so none of those choices accounted for the others. If more edits were needed, it chose positions using fixed weights but predicted each new letter from the sequence as edited so far. **Only the initial group of edits shared the unchanged context.** [Sampler used in the comparisons](implementation/ppo/fast_policy.py)
+<!-- gains:end -->
 
-I tested a more conventional PPO update and matched the training task to the five-edit evaluation.
+I calculated the changes before rounding. The sign flips when I include the other 900 draws, but either way the average change is close to zero. The standard deviation across training runs was **0.01602**. That’s about the size of the entire improvement reported in the paper.
 
-| Training choice | Archived PPO | Extended PPO |
-| --- | --- | --- |
-| Training samples | Two rollouts, then three | 1,024 per round for 100 rounds |
-| Feedback | Best score shared across the batch | Each sequence’s reward minus a fixed SFT baseline |
-| Probability comparison | Frozen SFT model | Model that generated that round’s rollouts |
-| Edits | Target of 15, starting with high-confidence edits together | Five distinct random positions, predicting each replacement after the previous edit |
+Three runs leave a lot of uncertainty. I couldn’t establish a consistent gain from PPO or isolate how much of the variation came from using so few rollouts. [How I separated training variation from sampling variation](docs/ppo-investigation.md)
 
-I changed these choices together. The comparison measures their combined effect.
+## What happened when I trained longer?
 
-On 1,024 fresh rollouts per model, average normalized reward increased from **0.963303 for SFT to 0.968200 for PPO**. The released model scored **0.963277**. This metric uses the fifth percentile across the predictors divided by 4.1498. [Run settings](extension/configs/recorded.json) · [Training history](results/extension/training-rounds.csv)
+One detail in the code surprised me. Suppose one rollout scored well and the other scored poorly. The authors used the better score to reward the edits in **both** sequences. How much could the model learn about which sequence was better?
 
-![Mean normalized training reward over 100 rounds and the starting SFT baseline](results/figures/training.png)
+I gave each sequence its own score and trained for 100 rounds of 1,024 rollouts. I also changed how ESM-2 proposed edits. It made five changes in sequence, so it could take each previous change into account. I changed several things together and ran this experiment once.
 
-### How the sampling rule changed the result
+![Average reward across 100 training rounds, with the starting SFT reward for comparison](results/figures/training.png)
 
-With SFT and the authors’ released PPO model, four proposals crossed the study sampler’s confidence threshold. That left one random choice. With my extended PPO model, **73 proposals** crossed it. The sampler applied all 73 before checking the five-edit target and returned one sequence scoring **2.75224**.
+On 1,024 new rollouts per model, the mean reward rose from **0.963303 for SFT to 0.968200 for extended PPO**. The authors’ released model scored **0.963277**. Why are these numbers close to 1 when the earlier scores were close to 4? For training I took a prediction near the low end of the 100 estimates, the fifth percentile, and divided it by the reference score for the original protein.
 
-I then drew exactly five of those 73 proposals at a time. This gave 1,000 distinct sequences averaging **4.07475**. That test capped the edit count while keeping the original proposals fixed. It differs from the sequential sampling used during training.
+### Why did I get 73 edits when I asked for five?
 
-For an equal-budget comparison, I took the top 73 proposals at distinct positions from each model and scored all **15,020,334** five-edit combinations per pool. I also sampled the same 1,000 distinct combination ranks from each pool.
+The study’s sampling code first asks ESM-2 about each position in the original protein. It makes every change the model assigns more than 90% probability, then checks how many letters changed. If it still needs more edits, it predicts each new letter using the updated sequence.
+
+My SFT model had four changes above the threshold. The extended PPO model had **73**. The sampler applied all 73 together and returned one sequence scoring **2.75224**. I tried drawing just five of those proposals at a time. Across 1,000 draws the average was **4.07475**, below SFT’s **4.19470**.
+
+What if I gave each model the same number of proposals to choose from? I took each model’s top proposal at 73 different positions and scored all 15,020,334 ways to choose five. I also drew 1,000 combinations at random from each model’s list.
 
 <!-- search:start -->
 
-| Model | Full pool mean | Random 1,000 mean | Best of 1,000 | Exhaustive best |
+| Model | Mean of all combinations | Mean of 1,000 random draws | Best of 1,000 | Best overall |
 | --- | ---: | ---: | ---: | ---: |
 | SFT | 4.03388 | 4.03436 | 4.17867 | 4.21298 |
 | Released PPO | 4.04979 | 4.05149 | 4.18092 | 4.21221 |
@@ -113,24 +156,28 @@ For an equal-budget comparison, I took the top 73 proposals at distinct position
 
 <!-- search:end -->
 
-PPO improved the pool average and the best of 1,000 random draws. Exhaustive scoring gave SFT and PPO **the same top ten in the same order**. These are computational predictions. [Full sampling comparisons](docs/reproduction.md#evaluation-protocols) · [Ranked results](results/extension/search/)
+In this comparison, extended PPO had the higher average and produced the highest score among the random draws. What I found more interesting was how little the two lists overlapped. SFT and extended PPO shared only **1.34% of their five-edit combinations**. Yet when I scored them all, they had **the same ten highest-scoring sequences in the same order**.
+
+[How the three sampling methods changed the result](docs/extension.md)
+
+## What did the authors measure in the lab?
+
+Blalock et al. measured variants from the pretrained and fully trained models. I checked their [published measurements](results/implementation/verification/assay-bins.csv). Of the ten five-edit variants they tested from each model, six from the fully trained model were brighter than the parent, compared with zero from the pretrained model.
+
+They didn’t include an SFT-only group. The lab results therefore can’t tell us how much PPO added after SFT. All the results from my extension are predictions.
 
 ## Verify the results
 
-From a fresh checkout with [uv](https://docs.astral.sh/uv/), run the CPU checks against the saved predictions. No GPU or model download is required.
+From a fresh checkout with [uv](https://docs.astral.sh/uv/), this command checks the saved results and compares them with the generated tables. It runs on CPU without downloading model weights.
 
 ```sh
 uv run --locked --python 3.11 python -m evaluation
 ```
 
-On a CUDA host, run the isolated autocast test with synthetic inputs. The output lists which layers received gradients in each case.
+On a CUDA GPU, this separate test uses a small network and synthetic inputs to show which weights received gradients.
 
 ```sh
 uv run --locked --python 3.11 python -m experiments.autocast.check
 ```
 
-[Reproduction guide](docs/reproduction.md) · [Hyperparameter sources](docs/hyperparameters.md) · [Tests](tests/) · [GPU launch and monitoring](infrastructure/)
-
-## Limitations
-
-The authors’ trained judge, intermediate SFT weights and serialized training masks were unavailable. I reconstructed those stages and reused the archived teaching panel. The published laboratory comparison omitted an SFT-only arm. I checked the published measurements against the authors’ workbook. The extension has one training seed and no new laboratory measurements.
+[Reproduction guide](docs/reproduction.md) · [Training settings and sources](docs/hyperparameters.md) · [PPO investigation](docs/ppo-investigation.md) · [Extension](docs/extension.md) · [GPU timings](docs/performance.md)

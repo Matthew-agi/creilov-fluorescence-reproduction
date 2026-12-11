@@ -1,25 +1,47 @@
-# GPU performance on one NVIDIA RTX A6000
+# How long did the CreiLOV experiment take?
 
-## Predictor training
+I used one NVIDIA RTX A6000 with 48 GiB of memory. There were three things I wanted to time. How quickly could I train 100 fluorescence predictors? How many inputs could the ESM-2 language model process per second? How long did my extended reinforcement learning run take?
 
-I compared the first two completed predictors in the serial run with all 100 in the batched run. Both ran on the same A6000 with PyTorch 2.6.0 and CUDA 12.4. Both used batches of 128 and completed 2,000 epochs of 55 updates per predictor. One batched optimizer step counts once for each participating predictor.
+The first two measurements compare different ways of doing the same kind of work. The last is the time for one completed training run. I used PyTorch 2.6.0 and CUDA 12.4.
+
+## Training 100 fluorescence predictors
+
+Each row in the [study data](reproduction.md#where-the-data-came-from) contains a protein sequence and its measured log fluorescence. A predictor takes the sequence as input and tries to predict that measurement. All 100 predictors use the same 6,925 training rows and 7,202 validation rows. They start from different weights and see the training rows in different orders.
+
+The original program trained one predictor, saved it and started another. Two predictors took almost 21 minutes. I stopped during the third.
+
+### How much data did I need to keep on the GPU?
+
+The code represents each of 119 letters with 21 numbers. That gives 2,499 numbers per sequence. I added a final zero so each row would occupy a multiple of 16 bytes. With four bytes per number, the training and validation inputs together took about **135 MiB**. The measured values took another 55 KiB.
+
+I copied those arrays to the GPU once. Each predictor could then select a different batch of 128 rows from the same arrays. The GPU calculated the predictions and weight changes for all 100 models together. Each kept its own weights, optimizer history, validation scores and best saved model.
+
+### How did I count the updates?
+
+One pass through 6,925 training rows takes 55 batches, including a shorter last batch. Each predictor finished 2,000 passes through the data. That’s 110,000 updates per predictor. A single batched step that updates 100 predictors counts as 100 predictor updates.
 
 | Run | Completed predictors | Elapsed time | Predictor updates | Updates per second |
 | --- | ---: | ---: | ---: | ---: |
 | Serial | 2 | 1,254.47 s | 220,000 | 175.37 |
 | Batched | 100 | 1,465.54 s | 11,000,000 | 7,505.76 |
 
-Dividing the two rates gives **42.8×**. This compares observed throughput over different amounts of work. The serial run stopped partway through a third predictor. I excluded its work and time. There is no measured serial duration for all 100 predictors.
+The ratio of those rates is **42.8×**. I measured the time from the start of predictor training to the last logged measurements for the completed predictors. This includes setup and validation. I excluded the unfinished third predictor from the serial timing. I never timed a complete serial run of 100 models.
 
-The [timing record](../results/experiments/throughput/judge-training.csv) uses each runner’s UTC reward-stage start and the last metrics file write for the completed predictors. This includes setup, training and validation through the final logged epoch. Stage starts have one-second precision. The serial hashes identify the two original Lightning metrics files in run order. The batched hash identifies the uncompressed [epoch log](../results/implementation/judge/reward-epochs.jsonl.gz). The full serial logs remain on the host.
+The [timing record](../results/experiments/throughput/judge-training.csv) includes UTC timestamps and file hashes. The start times have one-second precision. The two serial hashes identify the original metrics files, which remain on the host. The batched hash identifies the uncompressed [epoch log](../results/implementation/judge/reward-epochs.jsonl.gz). The verification command checks that log and calculates both rates from the recorded times.
 
-The [batched trainer](../implementation/reward_model/batched.py) kept inputs and labels on the GPU, combined the predictors’ matrix operations, used fused Adam and replayed CUDA graphs. Each predictor retained its own optimizer state, shuffle order, validation minimum and stopping decision. The two runs measured these changes together. The [launch record](../results/implementation/judge/reward-capacity.json) shows that all 100 predictors fit in one group.
+### What else changed?
 
-## ESM-2 forward passes
+I used one GPU process. Once the data was on the GPU there were no batches for CPU workers to deliver. I used [batched matrix multiplication](../implementation/reward_model/batched.py) to evaluate the 100 networks together, fused Adam to group the optimizer’s arithmetic and CUDA graphs to replay the same operations each step. The timing measures the combined effect of those changes.
 
-The [forward benchmark](../experiments/throughput/forward.py) processed the same ordered set of 1,024 inputs at every batch size. Each input had 121 tokens. Model weights and inputs were already resident on the GPU. The benchmark used the corrected SFT checkpoint, PyTorch 2.6.0 with CUDA 12.4, FP16 autocast and one synchronous caller. Each point is the median of three timed passes after warm-up.
+I stored the values as 32-bit floats and allowed TF32 for matrix multiplication. TF32 uses less precision for part of the calculation. The two implementations also draw different random numbers. I expected the trained weights to differ, so I checked the resulting predictors against [2,401 measured examples](../results/implementation/judge/held-out.json).
 
-![Throughput by batch size](../results/figures/throughput.png)
+The training log shows that all 100 predictors ran through the final epoch. The code can drop models that finish early when half or fewer remain. That feature contributed no speedup here.
+
+## How many questions could ESM-2 answer at once?
+
+I gave the fine-tuned ESM-2 model 1,024 copies of a fill-in-the-blank task. Each input had 119 protein letters and two special tokens. The model predicted the missing letter. I kept the inputs in the same order and changed the number of questions in each call.
+
+The model and inputs were already on the GPU. I used one caller, waited for each batch to finish and measured three passes after warm-up. The table reports the median time. PyTorch automatically used 16-bit arithmetic for eligible operations.
 
 | Batch size | Model calls | Seconds for 1,024 inputs | Inputs/s | Peak allocated GiB |
 | ---: | ---: | ---: | ---: | ---: |
@@ -29,29 +51,27 @@ The [forward benchmark](../experiments/throughput/forward.py) processed the same
 | 512 | 2 | 3.663 | 279.54 | 7.27 |
 | 1,024 | 1 | 3.665 | 279.38 | 10.81 |
 
-Batch 32 achieved 94.6% of the fastest measured throughput. The 512 and 1,024 timings overlap across repetitions. These numbers cover masked-language-model forward calls only. The 100 extension rounds took 41.25 minutes in total, summing the [per-round durations](../results/extension/training-rounds.csv). That total includes collection, optimization and checkpoint writes.
+![The number of inputs processed per second rises quickly and levels off near 280](../results/figures/throughput.png)
 
-[Raw repetitions](../results/experiments/throughput/timings.jsonl) · [All batch sizes](../results/experiments/throughput/curve.csv) · [Benchmark configuration](../results/experiments/throughput/config.json)
+A batch of 32 reached 94.6% of the fastest throughput I measured. Batches of 512 and 1,024 took almost exactly the same time. Their individual measurements overlapped, while the larger batch used another 3.54 GiB of memory.
 
-## Implementation choices
+Going from one input per call to 512 gave a **9.21×** speedup. This test covered a forward pass, the calculation that produces predictions. Generating a whole sequence, scoring it and updating ESM-2 all involve additional work.
 
-The recorded policy runs used resident Transformers models because the masked-language-model head supplies token-level vocabulary logits and training replay needs live parameters. The judge is a custom ensemble of small dense networks. The [autocast investigation](ppo-investigation.md) explains the difference between the archived and optimized PPO results.
+[Benchmark code](../experiments/throughput/forward.py) · [Configuration](../results/experiments/throughput/config.json) · [Individual timings](../results/experiments/throughput/timings.jsonl) · [All 11 batch sizes](../results/experiments/throughput/curve.csv)
 
-The [training settings inventory](hyperparameters.md) identifies historical and
-recreation settings separately. [SFT v6](../implementation/configs/sft-650m-v6.yaml) and
-[PPO v12](../implementation/configs/ppo-650m-v12.yaml) give the archived policy values.
-The [pinned release](https://github.com/RomeroLab/RLXF/tree/ccf68ae56917f5794deadd5d91b1074924d43703)
-contains the reward trainer and saved splits.
+## Where did the 41 minutes go?
 
-| Our setting | Reason for that value |
-|---|---|
-| Train 100 together. one GPU process. zero reward loader workers | The study supplies 100 independent members. One process owns the stacked tensors. The entire dataset is already on the GPU, so no loader subprocess has data to deliver. Zero SFT workers also avoids starting 32 processes for 86 in-memory rows. |
-| Pad 2,499 to 2,500 | TF32 uses FP32 storage. A multiple of four elements gives 16-byte row alignment. One zero is the minimum padding. [NVIDIA GEMM alignment guidance](https://docs.nvidia.com/deeplearning/performance/dl-performance-matrix-multiplication/index.html#tensor-core-requirements). |
-| Three real batches on a side stream before capture | Follows the [PyTorch whole-network capture example](https://docs.pytorch.org/docs/2.15/notes/cuda.html#whole-network-capture). The batches count normally. This is a documented example, not a claim that three is the minimum. |
-| Compact at half or fewer remaining | At each rebuild at least half the lanes can be eliminated. Widths at least halve, giving at most six rebuilds from 100 and fewer than 100 surviving member states copied cumulatively. |
-| One held-out scoring batch | The 2,401 rows by 100 models by 400 hidden units use 384,160,000 bytes for one FP32 activation. This fits comfortably within the 48 GiB device even allowing several such tensors. No reason to inherit the training batch size of 128. |
-| One PPO replay batch per trajectory | A trajectory contains at most 15 accepted normal action slots for the configured 15-edit target, fewer if high-confidence edits fill slots. This keeps each backward recomputation within one trajectory, independent of how many rollouts the update has. The SFT batch width is irrelevant. |
-| One masked prediction per currently active design | The next edit depends on previous edits, while designs at the same step are independent. The evaluation loop takes all active designs and bisects only on a real allocator failure. A survey of the parent independently has 119 contexts because the protein has 119 sites. |
-| First 100 draws, then remaining 900 | Both published budgets can be reported from one 1,000-draw pass. Processing the 100-draw group first keeps its RNG consumption independent of the larger group. The two summaries share draws. |
-| Fixed reward seed 0 | The original seeds are unknown. A fixed seed makes a run reproducible under the same environment. Zero has no claimed quality advantage. |
-| Two epochs per displayed row, 10-second refresh, six rows | Two epochs are 110 updates, the closest whole-epoch interval to the requested 100. Ten seconds limits terminal churn. six short rows fit in a small terminal with headers. These settings affect only display. |
+In the [extended PPO experiment](extension.md), I collected 1,024 complete sequences per round for 100 rounds. I summed the times recorded in the [training log](../results/extension/training-rounds.csv).
+
+| Work across 100 rounds | Minutes |
+| --- | ---: |
+| Generate and score 102,400 sequences | 30.76 |
+| Apply 6,400 optimizer updates | 9.51 |
+| Save progress and finish each round | 0.99 |
+| Total time in the training rounds | **41.25** |
+
+The last category is the time left after subtracting generation, scoring and optimization. I rounded the rows independently. The total excludes initial setup, training the 100 predictors, supervised fine-tuning and the separate evaluation runs.
+
+About three quarters of the time went into collecting and scoring sequences. I didn’t run the same 100 rounds with the original implementation, so I have no end-to-end speedup for PPO.
+
+[Back to the README](../README.md) · [Training settings and sources](hyperparameters.md)
