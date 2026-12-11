@@ -1,5 +1,22 @@
 # GPU performance on one NVIDIA RTX A6000
 
+## Predictor training
+
+I compared the first two completed predictors in the serial run with all 100 in the batched run. Both ran on the same A6000 with PyTorch 2.6.0 and CUDA 12.4. Both used batches of 128 and completed 2,000 epochs of 55 updates per predictor. One batched optimizer step counts once for each participating predictor.
+
+| Run | Completed predictors | Elapsed time | Predictor updates | Updates per second |
+| --- | ---: | ---: | ---: | ---: |
+| Serial | 2 | 1,254.47 s | 220,000 | 175.37 |
+| Batched | 100 | 1,465.54 s | 11,000,000 | 7,505.76 |
+
+Dividing the two rates gives **42.8×**. This compares observed throughput over different amounts of work. The serial run stopped partway through a third predictor. I excluded its work and time. There is no measured serial duration for all 100 predictors.
+
+The [timing record](../results/experiments/throughput/judge-training.csv) uses each runner’s UTC reward-stage start and the last metrics file write for the completed predictors. This includes setup, training and validation through the final logged epoch. Stage starts have one-second precision. The serial hashes identify the two original Lightning metrics files in run order. The batched hash identifies the uncompressed [epoch log](../results/implementation/judge/reward-epochs.jsonl.gz). The full serial logs remain on the host.
+
+The [batched trainer](../implementation/reward_model/batched.py) kept inputs and labels on the GPU, combined the predictors’ matrix operations, used fused Adam and replayed CUDA graphs. Each predictor retained its own optimizer state, shuffle order, validation minimum and stopping decision. The two runs measured these changes together. The [launch record](../results/implementation/judge/reward-capacity.json) shows that all 100 predictors fit in one group.
+
+## ESM-2 forward passes
+
 The [forward benchmark](../experiments/throughput/forward.py) processed the same ordered set of 1,024 inputs at every batch size. Each input had 121 tokens. Model weights and inputs were already resident on the GPU. The benchmark used the corrected SFT checkpoint, PyTorch 2.6.0 with CUDA 12.4, FP16 autocast and one synchronous caller. Each point is the median of three timed passes after warm-up.
 
 ![Throughput by batch size](../results/figures/throughput.png)
@@ -17,8 +34,6 @@ Batch 32 achieved 94.6% of the fastest measured throughput. The 512 and 1,024 ti
 [Raw repetitions](../results/experiments/throughput/timings.jsonl) · [All batch sizes](../results/experiments/throughput/curve.csv) · [Benchmark configuration](../results/experiments/throughput/config.json)
 
 ## Implementation choices
-
-The [batched reward trainer](../implementation/reward_model/batched.py) stacked the 100 independent members on a dedicated axis. Each member had its own optimizer state, validation minimum and stopping decision. It kept the data resident, used batched matrix multiplication and compacted the active members as training progressed. [Launch record](../results/implementation/judge/reward-capacity.json) · [Epoch log](../results/implementation/judge/reward-epochs.jsonl.gz)
 
 The recorded policy runs used resident Transformers models because the masked-language-model head supplies token-level vocabulary logits and training replay needs live parameters. The judge is a custom ensemble of small dense networks. The [autocast investigation](ppo-investigation.md) explains the difference between the archived and optimized PPO results.
 

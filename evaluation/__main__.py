@@ -1,13 +1,15 @@
 """Verify the reported metrics offline or regenerate README tables and figures."""
 
 import argparse
+import gzip
+import hashlib
 import json
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from experiments.seed_variance.analyze import summarize, check_summary
+from experiments.seed_variance.analyze import check_summary, summarize
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "results"
@@ -128,7 +130,31 @@ def search():
     )
 
 
-def check_experiments():
+def judge_rates(folder):
+    records = pd.read_csv(folder / "judge-training.csv").set_index("run")
+    batched = records.loc["batched"]
+    digest = hashlib.sha256()
+    active = batched.completed_models
+    with gzip.open(STUDY / "judge/reward-epochs.jsonl.gz") as log:
+        for epoch, line in enumerate(log, 1):
+            digest.update(line)
+            row = json.loads(line)
+            assert row["epoch"] == epoch and row["width"] == active == 100
+            assert row["steps"] == epoch * batched.updates_per_epoch
+            active = row["active"]
+    assert active == 0 and epoch == batched.epochs_per_model
+    assert digest.hexdigest() == batched.log_sha256
+    seconds = (
+        pd.to_datetime(records.last_metrics_write_utc)
+        - pd.to_datetime(records.stage_start_utc)
+    ).dt.total_seconds()
+    updates = (
+        records.completed_models * records.epochs_per_model * records.updates_per_epoch
+    )
+    return updates / seconds
+
+
+def check_autocast():
     changes = pd.read_csv(EXPERIMENTS / "autocast/first-update.csv").set_index(
         ["implementation", "cache_enabled"]
     )
@@ -139,7 +165,11 @@ def check_experiments():
         0.9957,
         atol=0.00005,
     )
+
+
+def throughput():
     folder = EXPERIMENTS / "throughput"
+    rates = judge_rates(folder)
     timings = pd.read_json(folder / "timings.jsonl", lines=True)
     curve = pd.read_csv(folder / "curve.csv").set_index("batch")
     assert (
@@ -151,6 +181,26 @@ def check_experiments():
     np.testing.assert_allclose(
         curve["items"] / curve.total_seconds, curve.items_per_second
     )
+    return table(
+        ["Workload on one A6000", "Original", "Batched", "Throughput gain"],
+        [
+            [
+                "Predictor training, updates across all active models per second",
+                f"{rates.serial:,.0f}",
+                f"{rates.batched:,.0f}",
+                f"**{rates.batched / rates.serial:.1f}×**",
+            ],
+            [
+                "ESM-2 forward passes, inputs per second",
+                f"{curve.loc[1, 'items_per_second']:.2f}",
+                f"{curve.loc[512, 'items_per_second']:.2f}",
+                f"**{curve.loc[512, 'items_per_second'] / curve.loc[1, 'items_per_second']:.2f}×**",
+            ],
+        ],
+    )
+
+
+def check_extension():
     history = pd.read_csv(EXTENSION / "training-rounds.csv")
     config = read(ROOT / "extension/configs/recorded.json")
     assert history["round"].tolist() == list(range(1, config["rounds"] + 1))
@@ -185,17 +235,19 @@ def main():
     parser.add_argument(
         "--render",
         action="store_true",
-        help="Regenerate the figures and both README tables",
+        help="Regenerate the figures and README tables derived from recorded results",
     )
     args = parser.parse_args()
     audit = summarize()
     check_summary(audit)
-    check_experiments()
+    check_autocast()
+    check_extension()
     path = ROOT / "README.md"
     current = path.read_text()
     rendered = current
     for section, values in [
         ("reproduction", reproduction(audit)),
+        ("throughput", throughput()),
         ("search", search()),
     ]:
         start = f"<!-- {section}:start -->"
@@ -211,7 +263,7 @@ def main():
     elif rendered != current:
         raise SystemExit("README tables differ from the recorded results")
     print(
-        "Verified the judge, archived PPO seeds, recorded controls, extension, shortlists and forward timings."
+        "Verified the judge, archived PPO seeds, recorded controls, extension, shortlists and throughput tables."
     )
 
 
