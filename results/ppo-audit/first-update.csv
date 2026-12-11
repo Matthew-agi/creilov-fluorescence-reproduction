@@ -1,0 +1,5 @@
+implementation,cache_scope,cache_enabled,changed_tensors,elements_in_changed_tensors,delta_l2,cosine_to_optimized_replay_off,final_ema_mean,unique_draws,actual_edits
+archived,training_step,true,11,12833,0.5106077,0.0441,4.1944145,538,5
+archived,training_step,false,27,27879713,11.5734734,0.99572534,,,
+optimized,replay,false,27,27879713,11.5734894,1.0,3.9988499,1,8
+optimized,replay,true,27,27879713,11.5733575,0.90483579,3.980605,1,8
