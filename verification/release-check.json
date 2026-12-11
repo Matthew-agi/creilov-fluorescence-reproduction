@@ -1,0 +1,27 @@
+{
+  "split_counts": [
+    6925,
+    7202,
+    2401
+  ],
+  "unique_sft_examples": 86,
+  "assay": {
+    "Aligned_ESM2_(650M)_5": {
+      "n": 10,
+      "above_wt": 6
+    },
+    "Aligned_ESM2_(650M)_10": {
+      "n": 10,
+      "above_wt": 3
+    },
+    "Pretrained_ESM2_(650M)_5": {
+      "n": 10,
+      "above_wt": 0
+    },
+    "Pretrained_ESM2_(650M)_10": {
+      "n": 10,
+      "above_wt": 0
+    }
+  },
+  "workbook_sha256": "7ebf4e966b3461de4910c30dfc73f59675cfdcafecbe1e2200d6e58ef746d713"
+}

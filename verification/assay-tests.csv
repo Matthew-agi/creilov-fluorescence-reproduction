@@ -1,0 +1,4 @@
+family,mutations,aligned_n,base_n,two_sided_equal_variance_p
+ESM2,5.0,10,10,2.8040532046034437e-06
+ESM2,10.0,10,10,0.008242860097837859
+VAE,5.0,10,10,0.0847637582525915

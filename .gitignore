@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+runs/
+run/
+run-fast*/
+*.ckpt
+*.pt
+*.pth
+*.safetensors
+*.bin
+archive.tar.gz
+.env
+.env.*
+deploy/connection.local
+.DS_Store

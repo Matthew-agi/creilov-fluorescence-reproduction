@@ -1,0 +1,41 @@
+{
+  "revision": "ccf68ae56917f5794deadd5d91b1074924d43703",
+  "archive": "359d04d5f0623d1764d45f1c0138ead5c19c2af57dc63cbb213dc9832fc0e6e6",
+  "sources": {
+    "ppo/MLP.py": {
+      "original": "ef1c221a180edb2eed9f1fee583b25bc8d502b9b9d961b25febacb4902552e1f",
+      "staged": "2b984fd243be64ec37ba22ae058e697b86e05608a0c0aa5deefeec497d3731d8"
+    },
+    "ppo/PPO_with_psampling_and_model_saving.py": {
+      "original": "6396a590c12fcd0ba62f2143d68cd27c1cf51f6724d262759f28b52edee0de9f",
+      "staged": "d4fe4b7e3052e45a9638c6b9884d80ba4c56dea9da66b83b065a0e679ffdbb7a"
+    },
+    "ppo/dataloading_RLXF_ESM2.py": {
+      "original": "0a66906d46f5316c55dfcd5e407a5715f051933bfb6ed8a98161522cc265588e",
+      "staged": "300f756b9dc480f082a37fcffa593716b0dfa1a4745c3890757ce8021b7d440e"
+    },
+    "ppo/functions.py": {
+      "original": "148f1fcf29038d1383fd00124eab3e13283fd82c728acdffed187f9ca0cd1564",
+      "staged": "abf89723acf1c4b595cb72f637e0d49575a668102e8166dcfaa4e1a8ef75f87e"
+    },
+    "reward_models/Training_MLP_Ensemble.py": {
+      "original": "a5f514c10beb7f0a52aae212089f1c7b4ed7c88582106a9f87e7048289dbbdc9",
+      "staged": "72e9799b21621f5c1cc3b83c119b92af0f91ea70a5be9308d1c65ad71538ba3a"
+    },
+    "sft/SFT_ESM2_curated_data_from_SA.py": {
+      "original": "d67141b2e5dcbecc2439a9d950ada949c87b2b0d97f0c6125e7b02e84db585b1",
+      "staged": "c81e9b124679355388c96e2c66d111c9eba848708560f45bd486f5468a2c264a"
+    },
+    "simulated_annealing/Running_SA.py": {
+      "original": "a1396ef4a8caea32aede4eb74796aa945124cb4ab25845918f255c12d91f13fc",
+      "staged": "2526a54ff5f153f413bdf91d6f1f4b5275e947ea93d63524c17d8c8804c60b42"
+    },
+    "simulated_annealing/SA_utils.py": {
+      "original": "53718439eda374831f376afabc1ab9679948bc7a530488c736c0c6877cf83cce",
+      "staged": "65173c98c4242f91eac4a1442c4ece89e43da75783af2554e79fa734b9c3c01c"
+    }
+  },
+  "base": "08e4846e537177426273712802403f7ba8261b6c",
+  "aligned": "146b8b5b739719e1a0e9986eaff88a70c3b8cd67",
+  "cross_split_duplicate_sequences": 0
+}

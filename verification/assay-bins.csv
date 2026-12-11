@@ -1,0 +1,7 @@
+Model,Num_of_mutations,above_wt,intermediate,low
+Aligned_ESM2_(650M),5.0,6,4,0
+Aligned_ESM2_(650M),10.0,3,5,2
+Aligned_VAE,5.0,2,5,3
+Pretrained_ESM2_(650M),5.0,0,1,9
+Pretrained_ESM2_(650M),10.0,0,0,10
+Pretrained_VAE,5.0,1,1,8

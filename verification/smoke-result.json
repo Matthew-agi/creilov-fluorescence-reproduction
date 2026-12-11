@@ -1,0 +1,10 @@
+{
+  "test_checkpoint": "creilov-test8",
+  "device": "cpu",
+  "reward_batches": 1,
+  "sft_batches": 1,
+  "ppo_epochs": 1,
+  "validated_raw_and_ema": true,
+  "evaluation_draws": 2,
+  "scientific_result": false
+}
